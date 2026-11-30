@@ -164,6 +164,38 @@ export type ClientSummary = {
   lastActivity: string;
 };
 
+export type WalkInClientSummary = {
+  id: string;
+  key: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  petsCount: number;
+  bookingsCount: number;
+  ordersCount: number;
+  totalPaid: number;
+  outstanding: number;
+  lastActivity: string | null;
+};
+
+export type WalkInClientBooking = {
+  id: string;
+  ownerName: string;
+  phone: string;
+  email: string;
+  petName: string;
+  date: string;
+  time: string;
+  status: Status;
+  createdAt: string;
+};
+
+export type WalkInClientDetail = WalkInClientSummary & {
+  orders: Order[];
+  bookings: WalkInClientBooking[];
+  payments: Payment[];
+};
+
 export type ClientPet = {
   id: string;
   name: string;
@@ -382,6 +414,29 @@ export type WorkDayDetail = {
   logs: AuditLog[];
   finance: WorkDayFinance;
   withdrawals: CashWithdrawal[];
+};
+
+export type WorkDayExportRow = {
+  date: string;
+  revenue: number;
+  paymentsTotal: number;
+  bookings: Pick<
+    BookingRequest,
+    "id" | "ownerName" | "phone" | "petName" | "date" | "time" | "status"
+  >[];
+  orders: Pick<
+    Order,
+    | "id"
+    | "createdAt"
+    | "customerName"
+    | "phone"
+    | "total"
+    | "status"
+    | "paymentStatus"
+    | "paymentMethod"
+    | "source"
+  >[];
+  payments: Pick<Payment, "id" | "date" | "title" | "amount" | "status" | "method" | "kind">[];
 };
 
 type Store = {
@@ -1189,6 +1244,18 @@ export async function getClient(id: string) {
   return api.get<ClientDetail>(`/clients/${id}`);
 }
 
+/** Walk-in clinic customers have no account — the backend groups them by phone. */
+export async function loadWalkInClients(query = "") {
+  const qs = new URLSearchParams({ limit: "200" });
+  if (query) qs.set("q", query);
+  const page = await api.getPage<WalkInClientSummary>(`/clients/walk-ins?${qs}`);
+  return page.data;
+}
+
+export async function getWalkInClient(key: string) {
+  return api.get<WalkInClientDetail>(`/clients/walk-ins/${encodeURIComponent(key)}`);
+}
+
 export async function setClientSuspended(id: string, suspended: boolean) {
   const updated = await api.patch<ClientSummary>(`/clients/${id}`, { suspended });
   invalidate(QUERY_KEYS.clients);
@@ -1316,6 +1383,15 @@ export async function loadWorkDay(date: string) {
     return day;
   } catch (err) {
     console.error("Failed to load workday folder", err);
+    throw err;
+  }
+}
+
+export async function loadWorkDaysExport() {
+  try {
+    return await api.get<WorkDayExportRow[]>("/work-days/export");
+  } catch (err) {
+    console.error("Failed to export workdays", err);
     throw err;
   }
 }

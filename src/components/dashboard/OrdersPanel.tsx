@@ -246,10 +246,28 @@ export function OrdersPanel() {
                         <StatusBadge status={o.status} />
                         <Badge
                           variant="outline"
+                          className={cn(
+                            "border-transparent",
+                            o.source === "pos"
+                              ? "bg-[var(--accent-tint)] text-[var(--blue-700)] dark:text-[var(--blue-400)]"
+                              : "bg-[var(--surface-2)] text-ink-soft",
+                          )}
+                        >
+                          {t(
+                            o.source === "pos" ? "dash.orderSource.pos" : "dash.orderSource.store",
+                          )}
+                        </Badge>
+                        <Badge
+                          variant="outline"
                           className="border-transparent bg-primary/10 text-primary"
                         >
                           {t(`checkout.method.${o.paymentMethod}.short`)}
                         </Badge>
+                        {o.paymentMethod !== "cash" && o.paymentStatus !== "paid" && (
+                          <Badge className="border-transparent bg-amber-500/15 text-amber-600">
+                            {t("dash.awaitingAdminConfirm")}
+                          </Badge>
+                        )}
                         {o.paymentStatus === "paid" ? (
                           <Badge className="border-transparent bg-success/15 text-success">
                             {t("pay.paid")}

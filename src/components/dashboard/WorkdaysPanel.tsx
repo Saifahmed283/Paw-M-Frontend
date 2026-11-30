@@ -8,6 +8,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  FileSpreadsheet,
+  FileText,
   FolderOpen,
   History,
   Package,
@@ -41,15 +43,23 @@ import {
   useClinicStore,
   loadWorkDay,
   loadWorkDays,
+  loadWorkDaysExport,
   refreshClinicData,
   archiveBooking,
   archiveOrder,
   type Order,
   type WorkDayDetail,
+  type WorkDayExportRow,
   type WorkDayFinance,
   type WorkDayStaff,
   type WorkDaySummary,
 } from "@/lib/clinic-store";
+import {
+  downloadExcel,
+  printReport,
+  type ExportSheet,
+  type ReportSection,
+} from "@/lib/report-export";
 import { useI18n, type Lang } from "@/lib/i18n";
 import { StatusBadge, PaymentMethodBadge, PaymentStatusBadge } from "./dashboard-helpers";
 import { formatMoney, formatTime } from "./dashboard-format";
@@ -89,6 +99,296 @@ function clock(iso: string | null | undefined, lang: Lang) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+type Translate = (key: string, vars?: Record<string, string>) => string;
+type TranslateOr = (key: string, fallback: string) => string;
+
+function dayReportSections(
+  workDay: WorkDayDetail,
+  withdrawals: CashWithdrawalDay | null,
+  currency: string,
+  t: Translate,
+  tOr: TranslateOr,
+  lang: Lang,
+): ReportSection[] {
+  const latest = workDay.sessions?.at(-1) ?? workDay.session;
+  const sessionLine = latest
+    ? latest.endedAt
+      ? t("workdays.sessionRange", {
+          from: clock(latest.startedAt, lang),
+          to: clock(latest.endedAt, lang),
+        })
+      : t("workdays.sessionOpen")
+    : t("workdays.noSession");
+  const salesTotal = workDay.orders
+    .filter((order) => order.status !== "cancelled")
+    .reduce((sum, order) => sum + order.total, 0);
+  const cashTotal = workDay.payments
+    .filter((payment) => payment.status === "paid")
+    .reduce((sum, payment) => sum + payment.amount, 0);
+  const f = workDay.finance;
+  const methodLabel = (method: string) => tOr(`checkout.method.${method}.short`, method);
+
+  const sections: ReportSection[] = [
+    {
+      name: t("workdays.export.summary"),
+      title: t("workdays.export.summary"),
+      columns: [t("workdays.export.item"), t("workdays.export.value")],
+      rows: [
+        [t("dash.date"), formatDayName(workDay.date, lang)],
+        [t("workdays.shifts"), sessionLine],
+        [t("workdays.staff"), workDay.staff?.length ?? 0],
+        [t("workdays.appointments"), workDay.bookings.length],
+        [t("workdays.orders"), workDay.orders.length],
+        [t("workdays.payments"), workDay.payments.length],
+        [`${t("workdays.revenue")} (${currency})`, salesTotal],
+        [`${t("workdays.paymentsReceived")} (${currency})`, cashTotal],
+      ],
+    },
+    {
+      name: t("workdays.export.staff"),
+      title: t("workdays.export.staff"),
+      columns: [
+        t("workdays.export.name"),
+        t("workdays.export.role"),
+        t("workdays.firstCheckIn"),
+        t("workdays.lastCheckOut"),
+        t("workdays.hours"),
+        t("workdays.revenue"),
+        t("workdays.myCash"),
+        t("workdays.actionsDone"),
+      ],
+      rows: (workDay.staff ?? []).map((member) => [
+        member.employee?.fullName ?? t("workdays.noStaff"),
+        tOr(`staff.role.${member.employee?.role}`, member.employee?.role ?? ""),
+        clock(member.firstCheckIn, lang),
+        clock(member.lastCheckOut, lang),
+        member.hours,
+        member.revenue,
+        member.cashCollected,
+        member.activityCount,
+      ]),
+    },
+    {
+      name: t("workdays.sales"),
+      title: t("workdays.sales"),
+      columns: [
+        t("dash.date"),
+        t("workdays.export.customer"),
+        t("workdays.export.phone"),
+        t("workdays.export.source"),
+        t("payments.amount"),
+        t("dash.status"),
+        t("payments.method"),
+        t("pay.paid"),
+      ],
+      rows: workDay.orders.map((o) => [
+        clock(o.createdAt, lang),
+        o.customerName,
+        o.phone,
+        o.source ?? "store",
+        o.total,
+        o.status,
+        o.paymentMethod,
+        o.paymentStatus,
+      ]),
+    },
+    {
+      name: t("workdays.appointments"),
+      title: t("workdays.appointments"),
+      columns: [
+        t("dash.date"),
+        t("dash.time"),
+        t("workdays.export.customer"),
+        t("workdays.export.phone"),
+        t("workdays.export.pet"),
+        t("dash.status"),
+      ],
+      rows: workDay.bookings.map((b) => [
+        b.date,
+        b.time,
+        b.ownerName,
+        b.phone,
+        b.petName,
+        b.status,
+      ]),
+    },
+    {
+      name: t("workdays.payments"),
+      title: t("workdays.payments"),
+      columns: [
+        t("dash.date"),
+        t("payments.title"),
+        t("workdays.category"),
+        t("payments.method"),
+        t("payments.amount"),
+        t("payments.status"),
+        t("workdays.export.note"),
+      ],
+      rows: workDay.payments.map((p) => [
+        p.date,
+        p.title,
+        p.kind,
+        p.method,
+        p.amount,
+        p.status,
+        p.notes ?? "",
+      ]),
+    },
+    {
+      name: t("workdays.export.finance"),
+      title: t("workdays.export.finance"),
+      columns: [
+        t("workdays.export.item"),
+        t("workdays.revenue"),
+        t("workdays.pending"),
+        t("workdays.refunded"),
+        t("workdays.export.total"),
+      ],
+      rows: [
+        ...f.byMethod.map((row) => [
+          methodLabel(row.method),
+          row.collected,
+          row.pending,
+          row.refunded,
+          row.net,
+        ]),
+        ...f.byKind.map((row) => [row.kind, row.collected, "", "", ""]),
+        ...f.items.map((row) => [row.label, row.amount, "", "", ""]),
+        [t("workdays.opening"), f.openingAmount, "", "", ""],
+        [t("workdays.expected"), f.cashDrawer.expected, "", "", ""],
+        [t("workdays.counted"), f.cashDrawer.counted ?? "", "", "", ""],
+        [t("workdays.variance"), f.cashDrawer.variance ?? "", "", "", ""],
+      ],
+    },
+    {
+      name: t("workdays.export.activity"),
+      title: t("workdays.export.activity"),
+      columns: [t("logs.time"), t("logs.action"), t("logs.detail"), t("workdays.count")],
+      rows: workDay.logs.map((entry) => [
+        clock(entry.createdAt, lang),
+        tOr(`logs.action.${entry.action}`, entry.action),
+        entry.detail,
+        (entry as typeof entry & { count?: number }).count ?? 1,
+      ]),
+    },
+  ];
+
+  if (withdrawals?.withdrawals.length) {
+    sections.push({
+      name: t("workdays.export.withdrawals"),
+      title: t("workdays.export.withdrawals"),
+      columns: [
+        t("dash.date"),
+        t("workdays.export.value"),
+        t("dash.status"),
+        t("withdraw.requester"),
+        t("workdays.export.note"),
+      ],
+      rows: withdrawals.withdrawals.map((w) => [
+        w.date,
+        w.amount,
+        w.status,
+        w.requesterUsername || w.employeeName || "",
+        [w.note, w.reviewNote].filter(Boolean).join(" — "),
+      ]),
+    });
+  }
+  return sections;
+}
+
+function allDaysReportSections(
+  days: WorkDayExportRow[],
+  t: Translate,
+  tOr: TranslateOr,
+  lang: Lang,
+): ReportSection[] {
+  return [
+    {
+      name: t("workdays.export.summary"),
+      title: t("workdays.export.titleAll"),
+      columns: [
+        t("dash.date"),
+        t("workdays.revenue"),
+        t("workdays.paymentsReceived"),
+        t("workdays.appointments"),
+        t("workdays.orders"),
+        t("workdays.payments"),
+      ],
+      rows: days.map((d) => [
+        formatDayName(d.date, lang),
+        d.revenue,
+        d.paymentsTotal,
+        d.bookings.length,
+        d.orders.length,
+        d.payments.length,
+      ]),
+    },
+    {
+      name: t("workdays.sales"),
+      title: t("workdays.sales"),
+      columns: [
+        t("dash.date"),
+        t("workdays.export.customer"),
+        t("workdays.export.phone"),
+        t("workdays.export.source"),
+        t("payments.amount"),
+        t("dash.status"),
+        t("payments.method"),
+        t("pay.paid"),
+      ],
+      rows: days.flatMap((d) =>
+        d.orders.map((o) => [
+          d.date,
+          o.customerName,
+          o.phone,
+          o.source ?? "store",
+          o.total,
+          o.status,
+          o.paymentMethod,
+          o.paymentStatus,
+        ]),
+      ),
+    },
+    {
+      name: t("workdays.appointments"),
+      title: t("workdays.appointments"),
+      columns: [
+        t("dash.date"),
+        t("dash.time"),
+        t("workdays.export.customer"),
+        t("workdays.export.phone"),
+        t("workdays.export.pet"),
+        t("dash.status"),
+      ],
+      rows: days.flatMap((d) =>
+        d.bookings.map((b) => [d.date, b.time, b.ownerName, b.phone, b.petName, b.status]),
+      ),
+    },
+    {
+      name: t("workdays.payments"),
+      title: t("workdays.payments"),
+      columns: [
+        t("dash.date"),
+        t("payments.title"),
+        t("workdays.category"),
+        t("payments.method"),
+        t("payments.amount"),
+        t("payments.status"),
+      ],
+      rows: days.flatMap((d) =>
+        d.payments.map((p) => [
+          d.date,
+          p.title,
+          tOr(`payments.kind.${p.kind}`, p.kind),
+          tOr(`checkout.method.${p.method}.short`, p.method),
+          p.amount,
+          p.status,
+        ]),
+      ),
+    },
+  ];
 }
 
 function StaffShiftCard({
@@ -781,6 +1081,25 @@ function WorkDayDetailView({
         .filter((payment) => payment.status === "paid")
         .reduce((sum, payment) => sum + payment.amount, 0);
 
+  const reportTitle = `${t("workdays.export.titleDay")} — ${formatDayName(workDay.date, lang)}`;
+  const sections = () => dayReportSections(workDay, withdrawals, currency, t, tOr, lang);
+  const exportExcel = () => {
+    try {
+      downloadExcel(`${workDay.date}-workday.xls`, sections() as ExportSheet[]);
+    } catch (err) {
+      console.error(err);
+      toast.error(t("dash.toast.error"));
+    }
+  };
+  const exportPdf = () => {
+    try {
+      printReport(reportTitle, sections(), lang);
+    } catch (err) {
+      console.error(err);
+      toast.error(t("dash.toast.error"));
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -802,6 +1121,17 @@ function WorkDayDetailView({
             </span>
             <span className="font-bold">{formatMoney(cashTotal, currency)}</span>
           </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={exportExcel}
+            data-testid="workday-export-excel"
+          >
+            <FileSpreadsheet className="me-1 size-4" /> {t("workdays.export.excel")}
+          </Button>
+          <Button size="sm" variant="outline" onClick={exportPdf} data-testid="workday-export-pdf">
+            <FileText className="me-1 size-4" /> {t("workdays.export.pdf")}
+          </Button>
           <Button size="sm" variant="outline" onClick={onBack}>
             <ChevronLeft className="size-4 rtl:rotate-180" /> {t("workdays.back")}
           </Button>
@@ -1053,15 +1383,57 @@ function WorkDayFolders({
   currency: string;
   onOpen: (date: string) => void;
 }) {
-  const { t, lang } = useI18n();
+  const { t, tOr, lang } = useI18n();
   const grid = useGrid(workDays, "", [], 10);
+  const [exporting, setExporting] = useState(false);
+
+  const exportAll = async (format: "excel" | "pdf") => {
+    setExporting(true);
+    try {
+      const days = await loadWorkDaysExport();
+      const sections = allDaysReportSections(days, t, tOr, lang);
+      if (format === "excel") {
+        downloadExcel("all-workdays.xls", sections as ExportSheet[]);
+      } else {
+        printReport(t("workdays.export.titleAll"), sections, lang);
+      }
+      toast.success(t("dash.toast.success"));
+    } catch (err) {
+      console.error(err);
+      toast.error(t("dash.toast.error"));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <FolderOpen className="size-4" /> {t("dash.workdays")}
-        </CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FolderOpen className="size-4" /> {t("dash.workdays")}
+          </CardTitle>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={exporting || workDays.length === 0}
+              onClick={() => exportAll("excel")}
+              data-testid="workdays-export-all-excel"
+            >
+              <FileSpreadsheet className="me-1 size-4" /> {t("workdays.export.excel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={exporting || workDays.length === 0}
+              onClick={() => exportAll("pdf")}
+              data-testid="workdays-export-all-pdf"
+            >
+              <FileText className="me-1 size-4" /> {t("workdays.export.pdf")}
+            </Button>
+          </div>
+        </div>
       </CardHeader>
       <CardContent>
         {workDays.length === 0 ? (

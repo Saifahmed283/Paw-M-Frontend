@@ -9,11 +9,13 @@ import {
   ClipboardList,
   Delete,
   Eye,
+  Globe2,
   Mail,
   MoreHorizontal,
   PawPrint,
   Phone,
   ReceiptText,
+  Stethoscope,
   UserCheck,
   UserPlus,
   UserX,
@@ -59,17 +61,22 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PaginationBar, SearchBox, useGrid } from "@/components/dash-grid";
 import {
   createClient,
   deleteClient,
   getClient,
+  getWalkInClient,
+  loadWalkInClients,
   notifyClient,
   setClientSuspended,
   useClinicStore,
   type ClientDetail,
   type ClientSummary,
   type ClientType,
+  type WalkInClientDetail,
+  type WalkInClientSummary,
 } from "@/lib/clinic-store";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -752,11 +759,295 @@ function SuspendedBadge({ suspended }: { suspended?: boolean | undefined }) {
   );
 }
 
+function WalkInClientDetailView({ id, onBack }: { id: string; onBack: () => void }) {
+  const { t, lang, tOr } = useI18n();
+  const { settings } = useClinicStore();
+  const [detail, setDetail] = useState<WalkInClientDetail | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    getWalkInClient(id)
+      .then((data) => alive && setDetail(data))
+      .catch(() => toast.error(t("dash.toast.error")));
+    return () => {
+      alive = false;
+    };
+  }, [id, t]);
+
+  if (!detail) {
+    return (
+      <div className="grid min-h-[300px] place-items-center text-sm text-muted-foreground">
+        {t("dash.loading")}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <Button variant="ghost" size="sm" onClick={onBack} className="-ms-2 text-muted-foreground">
+        <ArrowLeft className="size-4 me-1" /> {t("clients.back")}
+      </Button>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">{detail.fullName}</CardTitle>
+          <CardDescription>{t("clients.tabs.clinicHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap gap-4 text-sm text-muted-foreground">
+          {detail.phone && (
+            <span className="inline-flex items-center gap-1.5">
+              <Phone className="size-3.5" /> {detail.phone}
+            </span>
+          )}
+          {detail.email && (
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="size-3.5" /> {detail.email}
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5">
+            <CalendarDays className="size-3.5" /> {t("clients.visits")}: {detail.bookingsCount}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <ReceiptText className="size-3.5" /> {t("clients.orders")}: {detail.ordersCount}
+          </span>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <SummaryCard
+          label={t("clients.pets")}
+          value={String(detail.petsCount)}
+          icon={PawPrint}
+          tone="text-primary"
+        />
+        <SummaryCard
+          label={t("clients.paid")}
+          value={formatMoney(detail.totalPaid, settings.currency)}
+          icon={Banknote}
+          tone="text-success"
+        />
+        <SummaryCard
+          label={t("clients.outstanding")}
+          value={formatMoney(detail.outstanding, settings.currency)}
+          icon={ReceiptText}
+          tone="text-amber-500"
+        />
+      </div>
+
+      {detail.bookings.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{t("clients.section.appointments")}</CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("dash.date")}</TableHead>
+                  <TableHead>{t("clients.pets")}</TableHead>
+                  <TableHead>{t("dash.status")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {detail.bookings.map((b) => (
+                  <TableRow key={b.id}>
+                    <TableCell>
+                      {formatDate(b.date, lang)} · {b.time}
+                    </TableCell>
+                    <TableCell>{tOr(`animal.${b.petName}`, b.petName)}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={b.status} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {detail.orders.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{t("clients.section.orders")}</CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("payments.date")}</TableHead>
+                  <TableHead>{t("clients.orders")}</TableHead>
+                  <TableHead>{t("dash.status")}</TableHead>
+                  <TableHead className="text-end">{t("payments.amount")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {detail.orders.map((o) => (
+                  <TableRow key={o.id}>
+                    <TableCell>{formatTime(o.createdAt, lang)}</TableCell>
+                    <TableCell>
+                      {Array.isArray(o.items) ? o.items.length : 0} {t("clients.bill.items")}
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={o.status} />
+                    </TableCell>
+                    <TableCell className="text-end font-bold">
+                      {formatMoney(o.total, settings.currency)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {detail.payments.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">{t("clients.section.payments")}</CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("payments.date")}</TableHead>
+                  <TableHead>{t("payments.title")}</TableHead>
+                  <TableHead className="text-end">{t("payments.amount")}</TableHead>
+                  <TableHead>{t("payments.status")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {detail.payments.map((p) => (
+                  <TableRow key={p.id}>
+                    <TableCell>{formatDate(p.date, lang)}</TableCell>
+                    <TableCell>{p.title}</TableCell>
+                    <TableCell className="text-end font-bold">
+                      {formatMoney(p.amount, settings.currency)}
+                    </TableCell>
+                    <TableCell>
+                      <PaymentStatusBadge status={p.status} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function WalkInClientsTab() {
+  const { t, lang } = useI18n();
+  const { settings } = useClinicStore();
+  const [query, setQuery] = useState("");
+  const [rows, setRows] = useState<WalkInClientSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<string | null>(null);
+  const grid = useGrid(rows, "", [], 10);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    loadWalkInClients(query)
+      .then((data) => alive && setRows(data))
+      .catch(() => toast.error(t("dash.toast.error")))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [query, t]);
+
+  if (selected) {
+    return <WalkInClientDetailView key={selected} id={selected} onBack={() => setSelected(null)} />;
+  }
+
+  return (
+    <Card data-testid="walk-in-clients-tab">
+      <CardHeader className="space-y-4">
+        <div>
+          <CardTitle className="text-base">{t("clients.tabs.clinic")}</CardTitle>
+          <CardDescription>{t("clients.tabs.clinicHint")}</CardDescription>
+        </div>
+        <SearchBox value={query} onChange={setQuery} placeholder={t("dash.search")} />
+      </CardHeader>
+      <CardContent>
+        {loading ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">{t("dash.loading")}</p>
+        ) : grid.slice.length === 0 ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">{t("clients.empty")}</p>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("clients.name")}</TableHead>
+                    <TableHead>{t("clients.contact")}</TableHead>
+                    <TableHead>{t("clients.visits")}</TableHead>
+                    <TableHead>{t("clients.orders")}</TableHead>
+                    <TableHead className="text-end">{t("clients.paid")}</TableHead>
+                    <TableHead className="text-end">{t("clients.outstanding")}</TableHead>
+                    <TableHead>{t("clients.lastActivity")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {grid.slice.map((c) => (
+                    <TableRow
+                      key={c.id}
+                      data-testid={`walk-in-client-${c.id}`}
+                      className="cursor-pointer"
+                      onClick={() => setSelected(c.key)}
+                    >
+                      <TableCell className="font-medium">{c.fullName}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {c.phone || c.email || "—"}
+                      </TableCell>
+                      <TableCell>{c.bookingsCount}</TableCell>
+                      <TableCell>{c.ordersCount}</TableCell>
+                      <TableCell className="text-end text-success">
+                        {formatMoney(c.totalPaid, settings.currency)}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "text-end",
+                          c.outstanding > 0
+                            ? "font-semibold text-amber-500"
+                            : "text-muted-foreground",
+                        )}
+                      >
+                        {formatMoney(c.outstanding, settings.currency)}
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {formatTime(c.lastActivity ?? "", lang)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            <PaginationBar
+              total={grid.total}
+              page={grid.page}
+              pageSize={grid.pageSize}
+              pageCount={grid.pageCount}
+              onPage={grid.setPage}
+              onPageSize={grid.setPageSize}
+            />
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ClientsPanel() {
   const { t, lang } = useI18n();
   const { clients, settings } = useClinicStore();
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
+  const [tab, setTab] = useState("walk-ins");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [addingClient, setAddingClient] = useState(false);
   const grid = useGrid(
@@ -773,168 +1064,192 @@ export function ClientsPanel() {
   const totalPaid = clients.reduce((s, c) => s + c.totalPaid, 0);
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <SummaryCard
-          label={t("clients.name")}
-          value={String(clients.length)}
-          icon={Users}
-          tone="text-primary"
-        />
-        <SummaryCard
-          label={t("payments.summary.collected")}
-          value={formatMoney(totalPaid, settings.currency)}
-          icon={Banknote}
-          tone="text-success"
-        />
-        <SummaryCard
-          label={t("payments.summary.pending")}
-          value={formatMoney(totalOutstanding, settings.currency)}
-          icon={ReceiptText}
-          tone={totalOutstanding > 0 ? "text-amber-500" : "text-muted-foreground"}
-        />
-        <SummaryCard
-          label={t("clients.type.both")}
-          value={String(clients.filter((c) => c.type === "both").length)}
-          icon={PawPrint}
-          tone="text-violet-500"
-        />
-      </div>
+    <Tabs
+      value={tab}
+      onValueChange={(value) => {
+        setTab(value);
+        setSelectedId(null);
+      }}
+      data-testid="clients-tabs"
+    >
+      <TabsList className="mb-4">
+        <TabsTrigger value="walk-ins" data-testid="clients-tab-clinic">
+          <Stethoscope className="me-2 size-4" /> {t("clients.tabs.clinic")}
+        </TabsTrigger>
+        <TabsTrigger value="registered" data-testid="clients-tab-website">
+          <Globe2 className="me-2 size-4" /> {t("clients.tabs.website")}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="walk-ins">
+        <WalkInClientsTab />
+      </TabsContent>
+      <TabsContent value="registered">
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <SummaryCard
+              label={t("clients.name")}
+              value={String(clients.length)}
+              icon={Users}
+              tone="text-primary"
+            />
+            <SummaryCard
+              label={t("payments.summary.collected")}
+              value={formatMoney(totalPaid, settings.currency)}
+              icon={Banknote}
+              tone="text-success"
+            />
+            <SummaryCard
+              label={t("payments.summary.pending")}
+              value={formatMoney(totalOutstanding, settings.currency)}
+              icon={ReceiptText}
+              tone={totalOutstanding > 0 ? "text-amber-500" : "text-muted-foreground"}
+            />
+            <SummaryCard
+              label={t("clients.type.both")}
+              value={String(clients.filter((c) => c.type === "both").length)}
+              icon={PawPrint}
+              tone="text-violet-500"
+            />
+          </div>
 
-      <Card>
-        <CardHeader className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-base">{t("dash.clients")}</CardTitle>
-              <CardDescription>{t("clients.hint")}</CardDescription>
-            </div>
-            <Button onClick={() => setAddingClient(true)} data-testid="client-create-button">
-              <UserPlus className="me-2 size-4" />
-              {t("clients.add")}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <SearchBox value={query} onChange={setQuery} placeholder={t("dash.search")} />
-            <div className="flex flex-wrap gap-2">
-              {["all", "new", "clinic", "store", "both"].map((v) => (
-                <button
-                  key={v}
-                  onClick={() => {
-                    setTypeFilter(v);
-                    grid.setPage(1);
-                  }}
-                  className={cn(
-                    "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
-                    typeFilter === v
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-card text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {v === "all" ? t("dash.filterAll") : t(`clients.type.${v}`)}
-                </button>
-              ))}
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <p className="mb-3 text-xs text-muted-foreground">
-            {t("dash.showing", { count: String(grid.total), rows: t("dash.rows") })}
-          </p>
-          {grid.slice.length === 0 ? (
-            <p className="py-10 text-center text-sm text-muted-foreground">{t("clients.empty")}</p>
-          ) : (
-            <>
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t("clients.name")}</TableHead>
-                      <TableHead>{t("clients.type")}</TableHead>
-                      <TableHead>{t("clients.pets")}</TableHead>
-                      <TableHead>{t("clients.visits")}</TableHead>
-                      <TableHead>{t("clients.orders")}</TableHead>
-                      <TableHead className="text-end">{t("clients.paid")}</TableHead>
-                      <TableHead className="text-end">{t("clients.outstanding")}</TableHead>
-                      <TableHead>{t("clients.lastActivity")}</TableHead>
-                      <TableHead className="text-end">{t("dash.actions")}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {grid.slice.map((c: ClientSummary) => (
-                      <TableRow
-                        key={c.id}
-                        data-testid={`client-row-${c.id}`}
-                        className="cursor-pointer"
-                        onClick={() => setSelectedId(c.id)}
-                      >
-                        <TableCell>
-                          <div className="whitespace-nowrap font-medium">
-                            {c.fullName}
-                            <SuspendedBadge suspended={c.suspended} />
-                          </div>
-                          <div className="whitespace-nowrap text-xs text-muted-foreground">
-                            {c.phone || c.email || "—"}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <ClientTypeBadge type={c.type} />
-                        </TableCell>
-                        <TableCell>{c.petsCount}</TableCell>
-                        <TableCell>{c.bookingsCount}</TableCell>
-                        <TableCell>{c.ordersCount}</TableCell>
-                        <TableCell className="whitespace-nowrap text-end text-success">
-                          {formatMoney(c.totalPaid, settings.currency)}
-                        </TableCell>
-                        <TableCell
-                          className={cn(
-                            "whitespace-nowrap text-end",
-                            c.outstanding > 0
-                              ? "font-semibold text-amber-500"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {formatMoney(c.outstanding, settings.currency)}
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                          {formatTime(c.lastActivity, lang)}
-                        </TableCell>
-                        <TableCell
-                          className="text-end"
-                          // Dialog/menu content is portaled, but React events still bubble
-                          // through the component tree to this row. Keep every action
-                          // click (suspend/delete confirm, notify, menu) from opening
-                          // the client detail view.
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <ClientActions client={c} onView={() => setSelectedId(c.id)} />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+          <Card>
+            <CardHeader className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base">{t("dash.clients")}</CardTitle>
+                  <CardDescription>{t("clients.tabs.websiteHint")}</CardDescription>
+                </div>
+                <Button onClick={() => setAddingClient(true)} data-testid="client-create-button">
+                  <UserPlus className="me-2 size-4" />
+                  {t("clients.add")}
+                </Button>
               </div>
-              <PaginationBar
-                total={grid.total}
-                page={grid.page}
-                pageSize={grid.pageSize}
-                pageCount={grid.pageCount}
-                onPage={grid.setPage}
-                onPageSize={grid.setPageSize}
-              />
-            </>
+              <div className="flex flex-wrap items-center gap-3">
+                <SearchBox value={query} onChange={setQuery} placeholder={t("dash.search")} />
+                <div className="flex flex-wrap gap-2">
+                  {["all", "new", "clinic", "store", "both"].map((v) => (
+                    <button
+                      key={v}
+                      onClick={() => {
+                        setTypeFilter(v);
+                        grid.setPage(1);
+                      }}
+                      className={cn(
+                        "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                        typeFilter === v
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {v === "all" ? t("dash.filterAll") : t(`clients.type.${v}`)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <p className="mb-3 text-xs text-muted-foreground">
+                {t("dash.showing", { count: String(grid.total), rows: t("dash.rows") })}
+              </p>
+              {grid.slice.length === 0 ? (
+                <p className="py-10 text-center text-sm text-muted-foreground">
+                  {t("clients.empty")}
+                </p>
+              ) : (
+                <>
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{t("clients.name")}</TableHead>
+                          <TableHead>{t("clients.type")}</TableHead>
+                          <TableHead>{t("clients.pets")}</TableHead>
+                          <TableHead>{t("clients.visits")}</TableHead>
+                          <TableHead>{t("clients.orders")}</TableHead>
+                          <TableHead className="text-end">{t("clients.paid")}</TableHead>
+                          <TableHead className="text-end">{t("clients.outstanding")}</TableHead>
+                          <TableHead>{t("clients.lastActivity")}</TableHead>
+                          <TableHead className="text-end">{t("dash.actions")}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {grid.slice.map((c: ClientSummary) => (
+                          <TableRow
+                            key={c.id}
+                            data-testid={`client-row-${c.id}`}
+                            className="cursor-pointer"
+                            onClick={() => setSelectedId(c.id)}
+                          >
+                            <TableCell>
+                              <div className="whitespace-nowrap font-medium">
+                                {c.fullName}
+                                <SuspendedBadge suspended={c.suspended} />
+                              </div>
+                              <div className="whitespace-nowrap text-xs text-muted-foreground">
+                                {c.phone || c.email || "—"}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <ClientTypeBadge type={c.type} />
+                            </TableCell>
+                            <TableCell>{c.petsCount}</TableCell>
+                            <TableCell>{c.bookingsCount}</TableCell>
+                            <TableCell>{c.ordersCount}</TableCell>
+                            <TableCell className="whitespace-nowrap text-end text-success">
+                              {formatMoney(c.totalPaid, settings.currency)}
+                            </TableCell>
+                            <TableCell
+                              className={cn(
+                                "whitespace-nowrap text-end",
+                                c.outstanding > 0
+                                  ? "font-semibold text-amber-500"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {formatMoney(c.outstanding, settings.currency)}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
+                              {formatTime(c.lastActivity, lang)}
+                            </TableCell>
+                            <TableCell
+                              className="text-end"
+                              // Dialog/menu content is portaled, but React events still bubble
+                              // through the component tree to this row. Keep every action
+                              // click (suspend/delete confirm, notify, menu) from opening
+                              // the client detail view.
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <ClientActions client={c} onView={() => setSelectedId(c.id)} />
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  <PaginationBar
+                    total={grid.total}
+                    page={grid.page}
+                    pageSize={grid.pageSize}
+                    pageCount={grid.pageCount}
+                    onPage={grid.setPage}
+                    onPageSize={grid.setPageSize}
+                  />
+                </>
+              )}
+            </CardContent>
+          </Card>
+          {addingClient && (
+            <AddClientDialog
+              onClose={() => setAddingClient(false)}
+              onDone={() => {
+                setQuery("");
+                setTypeFilter("all");
+                grid.setPage(1);
+              }}
+            />
           )}
-        </CardContent>
-      </Card>
-      {addingClient && (
-        <AddClientDialog
-          onClose={() => setAddingClient(false)}
-          onDone={() => {
-            setQuery("");
-            setTypeFilter("all");
-            grid.setPage(1);
-          }}
-        />
-      )}
-    </div>
+        </div>
+      </TabsContent>
+    </Tabs>
   );
 }

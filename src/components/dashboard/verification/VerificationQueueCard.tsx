@@ -135,6 +135,7 @@ export function VerificationQueueCard({
               <TableHeader>
                 <TableRow>
                   <TableHead>{t("verif.order")}</TableHead>
+                  <TableHead>{t("verif.source")}</TableHead>
                   <TableHead>{t("verif.customer")}</TableHead>
                   <TableHead>{t("verif.details")}</TableHead>
                   <TableHead>{t("payments.amount")}</TableHead>
@@ -153,6 +154,23 @@ export function VerificationQueueCard({
                         <div className="font-mono text-[10px] text-muted-foreground">
                           {submission.id}
                         </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "border-transparent",
+                            submission.source.startsWith("pos")
+                              ? "bg-[var(--accent-tint)] text-[var(--blue-700)] dark:text-[var(--blue-400)]"
+                              : "bg-amber-500/15 text-amber-600",
+                          )}
+                        >
+                          {t(
+                            submission.source.startsWith("pos")
+                              ? "dash.orderSource.pos"
+                              : "dash.orderSource.store",
+                          )}
+                        </Badge>
                       </TableCell>
                       <TableCell>
                         <div className="font-medium">{submission.customerName}</div>
