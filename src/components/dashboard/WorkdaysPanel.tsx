@@ -57,8 +57,11 @@ import {
 import {
   downloadExcel,
   printReport,
+  type ExportCell,
+  type ExportColumn,
   type ExportSheet,
-  type ReportSection,
+  type ExportTable,
+  type SheetBlock,
 } from "@/lib/report-export";
 import { useI18n, type Lang } from "@/lib/i18n";
 import { StatusBadge, PaymentMethodBadge, PaymentStatusBadge } from "./dashboard-helpers";
@@ -104,14 +107,70 @@ function clock(iso: string | null | undefined, lang: Lang) {
 type Translate = (key: string, vars?: Record<string, string>) => string;
 type TranslateOr = (key: string, fallback: string) => string;
 
+const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const sum = (values: number[]) => round2(values.reduce((total, value) => total + value, 0));
+const ratio = (part: number, total: number) => (total > 0 ? round2(part / total) : 0);
+const stamp = (value: string, lang: Lang) =>
+  new Date(value).toLocaleString(lang === "ar" ? "ar-EG" : "en-US", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+const col = (
+  label: string,
+  kind: NonNullable<ExportColumn["kind"]> = "text",
+  width = 150,
+): ExportColumn => ({ label, kind, width });
+
+const sourceLabel = (source: string | null | undefined, t: Translate, tOr: TranslateOr) =>
+  tOr(`dash.orderSource.${source ?? "store"}`, source ?? "store");
+const methodLabel = (method: string, tOr: TranslateOr) =>
+  tOr(`checkout.method.${method}.short`, method);
+const kindLabel = (kind: string, tOr: TranslateOr) => tOr(`payments.kind.${kind}`, kind);
+const statusLabel = (status: string | null | undefined, t: Translate, tOr: TranslateOr) => {
+  if (status === "completed") return t("dash.completed");
+  if (status === "cancelled") return t("dash.cancelled");
+  if (status === "pending") return t("withdraw.status.pending");
+  if (status === "approved") return t("withdraw.status.approved");
+  if (status === "rejected") return t("withdraw.status.rejected");
+  return tOr(`workdays.status.${status ?? ""}`, status ?? "—");
+};
+const paymentStatusLabel = (status: string | null | undefined, t: Translate) =>
+  status === "paid" ? t("pay.paid") : status === "unpaid" ? t("pay.unpaid") : (status ?? "—");
+
+function groupRows<T>(rows: T[], keyOf: (row: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = keyOf(row) || "—";
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  return [...groups.entries()].map(([key, items]) => ({ key, items }));
+}
+
+function tableBlock(
+  id: string,
+  title: string,
+  columns: ExportColumn[],
+  rows: ExportCell[][],
+  subtitle?: string,
+  totals?: ExportCell[],
+): SheetBlock {
+  const table: ExportTable = { id, title, columns, rows };
+  if (subtitle !== undefined) table.subtitle = subtitle;
+  if (totals !== undefined) table.totals = totals;
+  return { type: "table", table };
+}
+
 function dayReportSections(
   workDay: WorkDayDetail,
   withdrawals: CashWithdrawalDay | null,
   currency: string,
+  clinicName: string,
   t: Translate,
   tOr: TranslateOr,
   lang: Lang,
-): ReportSection[] {
+): ExportSheet[] {
+  const generatedAt = stamp(new Date().toISOString(), lang);
   const latest = workDay.sessions?.at(-1) ?? workDay.session;
   const sessionLine = latest
     ? latest.endedAt
@@ -121,274 +180,1255 @@ function dayReportSections(
         })
       : t("workdays.sessionOpen")
     : t("workdays.noSession");
-  const salesTotal = workDay.orders
-    .filter((order) => order.status !== "cancelled")
-    .reduce((sum, order) => sum + order.total, 0);
-  const cashTotal = workDay.payments
-    .filter((payment) => payment.status === "paid")
-    .reduce((sum, payment) => sum + payment.amount, 0);
-  const f = workDay.finance;
-  const methodLabel = (method: string) => tOr(`checkout.method.${method}.short`, method);
 
-  const sections: ReportSection[] = [
-    {
-      name: t("workdays.export.summary"),
-      title: t("workdays.export.summary"),
-      columns: [t("workdays.export.item"), t("workdays.export.value")],
-      rows: [
-        [t("dash.date"), formatDayName(workDay.date, lang)],
-        [t("workdays.shifts"), sessionLine],
-        [t("workdays.staff"), workDay.staff?.length ?? 0],
-        [t("workdays.appointments"), workDay.bookings.length],
-        [t("workdays.orders"), workDay.orders.length],
-        [t("workdays.payments"), workDay.payments.length],
-        [`${t("workdays.revenue")} (${currency})`, salesTotal],
-        [`${t("workdays.paymentsReceived")} (${currency})`, cashTotal],
-      ],
+  const finance = workDay.finance;
+  const staff = workDay.staff ?? [];
+  const activeOrders = workDay.orders.filter((order) => order.status !== "cancelled");
+  const cancelledOrders = workDay.orders.filter((order) => order.status === "cancelled");
+  const paidPayments = workDay.payments.filter((payment) => payment.status === "paid");
+  const salesTotal = sum(activeOrders.map((order) => order.total));
+  const paymentsReceived = sum(paidPayments.map((payment) => payment.amount));
+  const pendingTotal = round2(finance.totals.pending);
+  const refundedTotal = round2(finance.totals.refunded);
+  const allPaymentsTotal = sum(workDay.payments.map((payment) => payment.amount));
+  const approvedWithdrawals = sum(
+    (withdrawals?.withdrawals ?? [])
+      .filter((item) => item.status === "approved")
+      .map((item) => item.amount),
+  );
+  const netPosition = round2(paymentsReceived - approvedWithdrawals);
+  const aov = activeOrders.length ? round2(salesTotal / activeOrders.length) : 0;
+  const collectionRate = ratio(paymentsReceived, salesTotal);
+  const totalHours = round2(staff.reduce((total, member) => total + member.hours, 0));
+  const totalActions = staff.reduce((total, member) => total + member.activityCount, 0);
+  const paidOrders = activeOrders.filter((order) => order.paymentStatus === "paid").length;
+  const variance = finance.cashDrawer.variance;
+  const varianceResult =
+    variance === null
+      ? t("workdays.export.notCounted")
+      : Math.abs(variance) <= 0.01
+        ? t("workdays.export.reconciled")
+        : t("workdays.export.investigate");
+
+  const commonMeta: [string, string][] = [
+    [t("workdays.export.clinic"), clinicName || "—"],
+    [t("dash.date"), formatDayName(workDay.date, lang)],
+    [t("workdays.export.generatedAt"), generatedAt],
+    [t("workdays.export.sourceSystem"), "PawM Clinic OS"],
+    [t("workdays.export.basis"), `${t("workdays.export.period")}: ${sessionLine}`],
+  ];
+
+  const executive: ExportSheet = {
+    name: `01 ${t("workdays.export.executive")}`,
+    tabColor: "123A63",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: `${t("workdays.export.titleDay")} — ${formatDayName(workDay.date, lang)}`,
+        subtitle: `${clinicName} · ${currency}`,
+      },
+      { type: "meta", rows: commonMeta },
+      {
+        type: "kpis",
+        items: [
+          {
+            label: t("workdays.export.grossSales"),
+            value: salesTotal,
+            note: `${currency} · ${activeOrders.length} ${t("workdays.orders")}`,
+            tone: "good",
+          },
+          {
+            label: t("workdays.paymentsReceived"),
+            value: paymentsReceived,
+            note: `${paidPayments.length} ${t("workdays.payments")}`,
+            tone: "good",
+          },
+          {
+            label: t("workdays.export.aov"),
+            value: aov,
+            note: currency,
+          },
+          {
+            label: t("workdays.export.collectionRate"),
+            value: collectionRate,
+            note: `${t("workdays.pending")}: ${formatMoney(pendingTotal, currency)}`,
+            tone: collectionRate >= 0.95 ? "good" : "warn",
+          },
+        ],
+      },
+      tableBlock(
+        "day-key-results",
+        t("workdays.export.summary"),
+        [
+          col(t("workdays.export.item"), "text", 220),
+          col(t("workdays.count"), "number", 110),
+          col(`${t("workdays.amount")} (${currency})`, "money", 150),
+          col(t("workdays.export.note"), "text", 280),
+        ],
+        [
+          [t("workdays.appointments"), workDay.bookings.length, null, ""],
+          [
+            t("workdays.orders"),
+            workDay.orders.length,
+            null,
+            `${activeOrders.length} ${t("workdays.export.activeOrders")} · ${cancelledOrders.length} ${t("dash.cancelled")}`,
+          ],
+          [
+            t("workdays.payments"),
+            finance.counts.payments,
+            null,
+            `${finance.counts.paidPayments} ${t("pay.paid")}`,
+          ],
+          [t("workdays.export.totalHours"), totalHours, null, ""],
+          [
+            t("workdays.staff"),
+            staff.length,
+            null,
+            `${t("workdays.shifts")}: ${staff.reduce((total, member) => total + member.shiftCount, 0)}`,
+          ],
+          [t("workdays.pending"), null, pendingTotal, t("workdays.export.paymentStatus")],
+          [t("workdays.refunded"), null, refundedTotal, ""],
+          [
+            t("workdays.export.withdrawals"),
+            withdrawals?.withdrawals.length ?? 0,
+            approvedWithdrawals,
+            t("withdraw.status.approved"),
+          ],
+          [t("workdays.export.netPosition"), null, netPosition, t("workdays.cashDrawer")],
+        ],
+      ),
+      tableBlock(
+        "day-control-checks",
+        t("workdays.export.controlChecks"),
+        [
+          col(t("workdays.export.item"), "text", 220),
+          col(t("workdays.expected"), "money", 130),
+          col(t("workdays.counted"), "money", 130),
+          col(t("workdays.variance"), "money", 130),
+          col(t("workdays.export.result"), "status", 150),
+        ],
+        [
+          [
+            t("workdays.cashDrawer"),
+            finance.cashDrawer.expected,
+            finance.cashDrawer.counted ?? "",
+            finance.cashDrawer.variance ?? "",
+            varianceResult,
+          ],
+          [
+            t("workdays.paymentsReceived"),
+            salesTotal,
+            paymentsReceived,
+            round2(paymentsReceived - salesTotal),
+            `${t("workdays.export.collectionRate")}: ${(collectionRate * 100).toFixed(1)}%`,
+          ],
+          [
+            t("workdays.pending"),
+            0,
+            pendingTotal,
+            round2(-pendingTotal),
+            pendingTotal > 0 ? t("workdays.export.investigate") : t("workdays.export.reconciled"),
+          ],
+          [
+            t("workdays.export.withdrawals"),
+            0,
+            approvedWithdrawals,
+            round2(-approvedWithdrawals),
+            approvedWithdrawals > 0 ? t("workdays.export.reconciled") : "—",
+          ],
+        ],
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.methodology")}: ${t("workdays.export.grossSales")} = ${t("workdays.orders")} − ${t("dash.cancelled")}; ${t("workdays.paymentsReceived")} = ${t("pay.paid")} ${t("workdays.payments")}; ${t("workdays.export.collectionRate")} = ${t("workdays.paymentsReceived")} ÷ ${t("workdays.export.grossSales")}.`,
+      },
+      pendingTotal > 0
+        ? {
+            type: "note",
+            tone: "warn",
+            text: `${t("workdays.pending")}: ${formatMoney(pendingTotal, currency)}. ${t("workdays.export.investigate")}.`,
+          }
+        : { type: "note", tone: "good", text: t("workdays.export.reconciled") },
+    ],
+  };
+
+  const channelGroups = groupRows(activeOrders, (order) => order.source ?? "store").map(
+    ({ key, items }) => {
+      const revenue = sum(items.map((order) => order.total));
+      return {
+        key,
+        count: items.length,
+        revenue,
+        paid: items.filter((order) => order.paymentStatus === "paid").length,
+        share: ratio(revenue, salesTotal),
+      };
     },
-    {
-      name: t("workdays.export.staff"),
-      title: t("workdays.export.staff"),
-      columns: [
-        t("workdays.export.name"),
-        t("workdays.export.role"),
-        t("workdays.firstCheckIn"),
-        t("workdays.lastCheckOut"),
-        t("workdays.hours"),
-        t("workdays.revenue"),
-        t("workdays.myCash"),
-        t("workdays.actionsDone"),
-      ],
-      rows: (workDay.staff ?? []).map((member) => [
-        member.employee?.fullName ?? t("workdays.noStaff"),
-        tOr(`staff.role.${member.employee?.role}`, member.employee?.role ?? ""),
-        clock(member.firstCheckIn, lang),
-        clock(member.lastCheckOut, lang),
-        member.hours,
-        member.revenue,
-        member.cashCollected,
-        member.activityCount,
-      ]),
-    },
-    {
-      name: t("workdays.sales"),
-      title: t("workdays.sales"),
-      columns: [
-        t("dash.date"),
-        t("workdays.export.customer"),
-        t("workdays.export.phone"),
+  );
+  const statusGroups = groupRows(activeOrders, (order) => order.status ?? "");
+  const salesColumns = [
+    col(t("workdays.export.transactionId"), "text", 130),
+    col(t("workdays.export.time"), "text", 90),
+    col(t("workdays.export.customer"), "text", 180),
+    col(t("workdays.export.phone"), "text", 140),
+    col(t("workdays.export.source"), "status", 130),
+    col(t("dash.status"), "status", 110),
+    col(t("workdays.export.paymentStatus"), "status", 120),
+    col(t("payments.method"), "status", 110),
+    col(t("workdays.export.items"), "text", 260),
+    col(`${t("workdays.amount")} (${currency})`, "money", 130),
+  ];
+  const sales: ExportSheet = {
+    name: `02 ${t("workdays.sales")}`,
+    tabColor: "4A72A0",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.sales"),
+        subtitle: `${formatDayName(workDay.date, lang)} · ${t("workdays.export.ledger")}`,
+      },
+      {
+        type: "kpis",
+        items: [
+          {
+            label: t("workdays.export.grossSales"),
+            value: salesTotal,
+            note: currency,
+            tone: "good",
+          },
+          { label: t("workdays.export.aov"), value: aov, note: currency },
+          { label: t("workdays.export.paidOrders"), value: paidOrders, note: t("workdays.orders") },
+          {
+            label: t("dash.cancelled"),
+            value: cancelledOrders.length,
+            note: t("workdays.export.excludedFromTotals") || "Excluded from totals",
+            tone: cancelledOrders.length ? "warn" : "neutral",
+          },
+        ],
+      },
+      tableBlock(
+        "day-sales-ledger",
+        t("workdays.export.ledger"),
+        salesColumns,
+        workDay.orders.map((order) => [
+          order.id,
+          clock(order.createdAt, lang),
+          order.customerName || "—",
+          order.phone || "—",
+          sourceLabel(order.source, t, tOr),
+          statusLabel(order.status, t, tOr),
+          paymentStatusLabel(order.paymentStatus, t),
+          methodLabel(order.paymentMethod, tOr),
+          order.items?.map((item) => `${item.name} ×${item.qty}`).join(", ") || "—",
+          order.total,
+        ]),
+        `${workDay.orders.length} ${t("workdays.orders")}`,
+        [t("workdays.export.totals"), "", "", "", "", "", "", "", "", salesTotal],
+      ),
+      tableBlock(
+        "day-channel-mix",
         t("workdays.export.source"),
-        t("payments.amount"),
-        t("dash.status"),
-        t("payments.method"),
-        t("pay.paid"),
-      ],
-      rows: workDay.orders.map((o) => [
-        clock(o.createdAt, lang),
-        o.customerName,
-        o.phone,
-        o.source ?? "store",
-        o.total,
-        o.status,
-        o.paymentMethod,
-        o.paymentStatus,
-      ]),
-    },
-    {
-      name: t("workdays.appointments"),
-      title: t("workdays.appointments"),
-      columns: [
-        t("dash.date"),
-        t("dash.time"),
-        t("workdays.export.customer"),
-        t("workdays.export.phone"),
-        t("workdays.export.pet"),
-        t("dash.status"),
-      ],
-      rows: workDay.bookings.map((b) => [
-        b.date,
-        b.time,
-        b.ownerName,
-        b.phone,
-        b.petName,
-        b.status,
-      ]),
-    },
-    {
-      name: t("workdays.payments"),
-      title: t("workdays.payments"),
-      columns: [
-        t("dash.date"),
-        t("payments.title"),
-        t("workdays.category"),
-        t("payments.method"),
-        t("payments.amount"),
-        t("payments.status"),
-        t("workdays.export.note"),
-      ],
-      rows: workDay.payments.map((p) => [
-        p.date,
-        p.title,
-        p.kind,
-        p.method,
-        p.amount,
-        p.status,
-        p.notes ?? "",
-      ]),
-    },
-    {
-      name: t("workdays.export.finance"),
-      title: t("workdays.export.finance"),
-      columns: [
-        t("workdays.export.item"),
-        t("workdays.revenue"),
-        t("workdays.pending"),
-        t("workdays.refunded"),
-        t("workdays.export.total"),
-      ],
-      rows: [
-        ...f.byMethod.map((row) => [
-          methodLabel(row.method),
+        [
+          col(t("workdays.export.source"), "status", 160),
+          col(t("workdays.count"), "number", 100),
+          col(`${t("workdays.revenue")} (${currency})`, "money", 140),
+          col(t("workdays.export.revenueShare"), "percent", 130),
+          col(t("workdays.export.paidOrders"), "number", 120),
+          col(t("workdays.export.openOrders"), "number", 120),
+        ],
+        channelGroups.map((group) => [
+          sourceLabel(group.key, t, tOr),
+          group.count,
+          group.revenue,
+          group.share,
+          group.paid,
+          group.count - group.paid,
+        ]),
+        t("workdays.export.mix"),
+        [
+          t("workdays.export.totals"),
+          activeOrders.length,
+          salesTotal,
+          1,
+          paidOrders,
+          activeOrders.length - paidOrders,
+        ],
+      ),
+      tableBlock(
+        "day-order-status",
+        t("workdays.export.statusExposure"),
+        [
+          col(t("dash.status"), "status", 180),
+          col(t("workdays.count"), "number", 110),
+          col(`${t("workdays.amount")} (${currency})`, "money", 150),
+          col(t("workdays.export.revenueShare"), "percent", 140),
+        ],
+        statusGroups.map(({ key, items }) => {
+          const amount = sum(items.map((order) => order.total));
+          return [statusLabel(key, t, tOr), items.length, amount, ratio(amount, salesTotal)];
+        }),
+        undefined,
+        [t("workdays.export.totals"), activeOrders.length, salesTotal, 1],
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.basis")}: ${t("workdays.export.grossSales")} ${t("workdays.export.excludedFromTotals") || "excludes cancelled orders"}.`,
+      },
+    ],
+  };
+
+  const bookingStatusGroups = groupRows(workDay.bookings, (booking) => booking.status ?? "");
+  const completedBookings = workDay.bookings.filter(
+    (booking) => booking.status === "completed",
+  ).length;
+  const appointments: ExportSheet = {
+    name: `03 ${t("workdays.appointments")}`,
+    tabColor: "6B8FB4",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.appointments"),
+        subtitle: formatDayName(workDay.date, lang),
+      },
+      {
+        type: "kpis",
+        items: [
+          {
+            label: t("workdays.appointments"),
+            value: workDay.bookings.length,
+            note: t("dash.date"),
+          },
+          {
+            label: t("dash.completed"),
+            value: completedBookings,
+            note: t("workdays.appointments"),
+          },
+          {
+            label: t("dash.cancelled"),
+            value: workDay.bookings.filter((booking) => booking.status === "cancelled").length,
+            note: t("workdays.appointments"),
+          },
+        ],
+      },
+      tableBlock(
+        "day-appointments-ledger",
+        t("workdays.export.ledger"),
+        [
+          col(t("workdays.export.transactionId"), "text", 130),
+          col(t("dash.date"), "date", 120),
+          col(t("workdays.export.time"), "text", 90),
+          col(t("workdays.export.customer"), "text", 180),
+          col(t("workdays.export.phone"), "text", 140),
+          col(t("workdays.export.pet"), "text", 140),
+          col(t("workdays.export.animal"), "status", 130),
+          col(t("workdays.export.doctor"), "text", 150),
+          col(t("dash.status"), "status", 120),
+          col(t("workdays.export.symptoms"), "text", 280),
+        ],
+        workDay.bookings.map((booking) => [
+          booking.id,
+          booking.date,
+          booking.time,
+          booking.ownerName || "—",
+          booking.phone || "—",
+          booking.petName || "—",
+          tOr(`animal.${booking.animalType}`, booking.animalType ?? ""),
+          booking.doctorName || "—",
+          statusLabel(booking.status, t, tOr),
+          booking.symptoms || "",
+        ]),
+        undefined,
+        [t("workdays.export.totals"), "", "", "", "", "", "", "", workDay.bookings.length, ""],
+      ),
+      tableBlock(
+        "day-appointment-status",
+        t("workdays.export.statusExposure"),
+        [
+          col(t("dash.status"), "status", 200),
+          col(t("workdays.count"), "number", 120),
+          col(t("workdays.export.revenueShare"), "percent", 150),
+        ],
+        bookingStatusGroups.map(({ key, items }) => [
+          statusLabel(key, t, tOr),
+          items.length,
+          ratio(items.length, workDay.bookings.length),
+        ]),
+        undefined,
+        [t("workdays.export.totals"), workDay.bookings.length, 1],
+      ),
+    ],
+  };
+
+  const payments: ExportSheet = {
+    name: `04 ${t("workdays.payments")}`,
+    tabColor: "3F8C7A",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.payments"),
+        subtitle: `${formatDayName(workDay.date, lang)} · ${currency}`,
+      },
+      {
+        type: "kpis",
+        items: [
+          {
+            label: t("workdays.paymentsReceived"),
+            value: paymentsReceived,
+            note: currency,
+            tone: "good",
+          },
+          { label: t("workdays.pending"), value: pendingTotal, note: currency, tone: "warn" },
+          { label: t("workdays.refunded"), value: refundedTotal, note: currency },
+        ],
+      },
+      tableBlock(
+        "day-payments-ledger",
+        t("workdays.export.ledger"),
+        [
+          col(t("workdays.export.transactionId"), "text", 130),
+          col(t("dash.date"), "date", 120),
+          col(t("payments.title"), "text", 200),
+          col(t("workdays.category"), "status", 130),
+          col(t("payments.method"), "status", 120),
+          col(`${t("workdays.amount")} (${currency})`, "money", 140),
+          col(t("payments.status"), "status", 120),
+          col(t("workdays.export.items"), "text", 260),
+          col(t("workdays.export.note"), "text", 280),
+        ],
+        workDay.payments.map((payment) => [
+          payment.id,
+          payment.date,
+          payment.title,
+          kindLabel(payment.kind, tOr),
+          methodLabel(payment.method, tOr),
+          payment.amount,
+          paymentStatusLabel(payment.status, t),
+          payment.items?.map((item) => item.label).join(", ") || "",
+          payment.notes ?? "",
+        ]),
+        `${workDay.payments.length} ${t("workdays.payments")}`,
+        [t("workdays.export.totals"), "", "", "", "", allPaymentsTotal, "", "", ""],
+      ),
+      tableBlock(
+        "day-method-mix",
+        t("workdays.export.methodMix"),
+        [
+          col(t("payments.method"), "status", 160),
+          col(`${t("workdays.collected")} (${currency})`, "money", 140),
+          col(`${t("workdays.pending")} (${currency})`, "money", 140),
+          col(`${t("workdays.refunded")} (${currency})`, "money", 140),
+          col(`${t("workdays.export.total")} (${currency})`, "money", 140),
+        ],
+        finance.byMethod.map((row) => [
+          methodLabel(row.method, tOr),
           row.collected,
           row.pending,
           row.refunded,
           row.net,
         ]),
-        ...f.byKind.map((row) => [row.kind, row.collected, "", "", ""]),
-        ...f.items.map((row) => [row.label, row.amount, "", "", ""]),
-        [t("workdays.opening"), f.openingAmount, "", "", ""],
-        [t("workdays.expected"), f.cashDrawer.expected, "", "", ""],
-        [t("workdays.counted"), f.cashDrawer.counted ?? "", "", "", ""],
-        [t("workdays.variance"), f.cashDrawer.variance ?? "", "", "", ""],
+        undefined,
+        [
+          t("workdays.export.totals"),
+          sum(finance.byMethod.map((row) => row.collected)),
+          sum(finance.byMethod.map((row) => row.pending)),
+          sum(finance.byMethod.map((row) => row.refunded)),
+          sum(finance.byMethod.map((row) => row.net)),
+        ],
+      ),
+      tableBlock(
+        "day-kind-mix",
+        t("workdays.export.kindMix"),
+        [
+          col(t("workdays.category"), "status", 180),
+          col(t("workdays.count"), "number", 110),
+          col(`${t("workdays.amount")} (${currency})`, "money", 150),
+        ],
+        finance.byKind.map((row) => [kindLabel(row.kind, tOr), row.count, row.collected]),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          finance.byKind.reduce((total, row) => total + row.count, 0),
+          sum(finance.byKind.map((row) => row.collected)),
+        ],
+      ),
+      tableBlock(
+        "day-item-mix",
+        t("workdays.export.itemMix"),
+        [
+          col(t("workdays.category"), "status", 160),
+          col(t("dash.name"), "text", 220),
+          col(t("workdays.count"), "number", 100),
+          col(`${t("workdays.amount")} (${currency})`, "money", 140),
+        ],
+        finance.items.map((item) => [
+          tOr(`payments.item.${item.kind}`, item.kind),
+          item.label,
+          item.count,
+          item.amount,
+        ]),
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.basis")}: ${t("workdays.export.ledger")} ${t("workdays.export.includesAllStatuses") || "includes all payment statuses"}; ${t("workdays.paymentsReceived")} ${t("workdays.export.paidOnly") || "counts paid records only"}.`,
+      },
+    ],
+  };
+
+  const staffColumns = [
+    col(t("workdays.export.shift"), "text", 130),
+    col(t("workdays.export.name"), "text", 180),
+    col(t("workdays.export.role"), "status", 130),
+    col(t("workdays.shifts"), "number", 90),
+    col(t("workdays.firstCheckIn"), "text", 100),
+    col(t("workdays.lastCheckOut"), "text", 100),
+    col(t("workdays.hours"), "number", 100),
+    col(t("workdays.ordersHandled"), "number", 110),
+    col(`${t("workdays.revenue")} (${currency})`, "money", 130),
+    col(`${t("workdays.myCash")} (${currency})`, "money", 140),
+    col(t("workdays.actionsDone"), "number", 110),
+    col(`${t("workdays.export.revenuePerHour")} (${currency})`, "money", 150),
+  ];
+  const staffAndActivity: ExportSheet = {
+    name: `05 ${t("workdays.export.staff")}`,
+    tabColor: "7A6FA3",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.staff"),
+        subtitle: `${formatDayName(workDay.date, lang)} · ${t("workdays.export.activity")}`,
+      },
+      {
+        type: "kpis",
+        items: [
+          { label: t("workdays.staff"), value: staff.length, note: t("workdays.shifts") },
+          { label: t("workdays.export.totalHours"), value: totalHours, note: t("workdays.hours") },
+          {
+            label: t("workdays.revenue"),
+            value: sum(staff.map((member) => member.revenue)),
+            note: currency,
+          },
+          { label: t("workdays.actionsDone"), value: totalActions, note: t("workdays.activity") },
+        ],
+      },
+      tableBlock(
+        "day-staff-productivity",
+        t("workdays.export.staff"),
+        staffColumns,
+        staff.map((member) => [
+          member.id,
+          member.employee?.fullName ?? t("workdays.noStaff"),
+          tOr(`staff.role.${member.employee?.role}`, member.employee?.role ?? ""),
+          member.shiftCount,
+          clock(member.firstCheckIn, lang),
+          clock(member.lastCheckOut, lang),
+          member.hours,
+          member.ordersCount,
+          member.revenue,
+          member.cashCollected,
+          member.activityCount,
+          member.hours > 0 ? round2(member.revenue / member.hours) : 0,
+        ]),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          "",
+          "",
+          staff.reduce((total, member) => total + member.shiftCount, 0),
+          "",
+          "",
+          totalHours,
+          staff.reduce((total, member) => total + member.ordersCount, 0),
+          sum(staff.map((member) => member.revenue)),
+          sum(staff.map((member) => member.cashCollected)),
+          totalActions,
+          totalHours > 0 ? round2(sum(staff.map((member) => member.revenue)) / totalHours) : 0,
+        ],
+      ),
+      tableBlock(
+        "day-activity",
+        t("workdays.export.activity"),
+        [
+          col(t("logs.time"), "text", 100),
+          col(t("logs.action"), "status", 220),
+          col(t("logs.detail"), "text", 360),
+          col(t("workdays.count"), "number", 100),
+        ],
+        workDay.logs.map((entry) => [
+          clock(entry.createdAt, lang),
+          tOr(`logs.action.${entry.action}`, entry.action),
+          entry.detail,
+          (entry as typeof entry & { count?: number }).count ?? 1,
+        ]),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          "",
+          "",
+          workDay.logs.reduce(
+            (total, entry) => total + ((entry as typeof entry & { count?: number }).count ?? 1),
+            0,
+          ),
+        ],
+      ),
+    ],
+  };
+
+  const cashBlocks: SheetBlock[] = [
+    {
+      type: "meta",
+      rows: [
+        [t("workdays.export.basis"), finance.cashDrawer.note || "—"],
+        [t("withdraw.requester"), finance.cashDrawer.countedBy || "—"],
       ],
     },
     {
-      name: t("workdays.export.activity"),
-      title: t("workdays.export.activity"),
-      columns: [t("logs.time"), t("logs.action"), t("logs.detail"), t("workdays.count")],
-      rows: workDay.logs.map((entry) => [
-        clock(entry.createdAt, lang),
-        tOr(`logs.action.${entry.action}`, entry.action),
-        entry.detail,
-        (entry as typeof entry & { count?: number }).count ?? 1,
-      ]),
-    },
-  ];
-
-  if (withdrawals?.withdrawals.length) {
-    sections.push({
-      name: t("workdays.export.withdrawals"),
-      title: t("workdays.export.withdrawals"),
-      columns: [
-        t("dash.date"),
-        t("workdays.export.value"),
-        t("dash.status"),
-        t("withdraw.requester"),
-        t("workdays.export.note"),
+      type: "kpis",
+      items: [
+        {
+          label: t("workdays.expected"),
+          value: finance.cashDrawer.expected,
+          note: currency,
+        },
+        {
+          label: t("workdays.counted"),
+          value: finance.cashDrawer.counted ?? 0,
+          note: finance.cashDrawer.counted === null ? t("workdays.export.notCounted") : currency,
+        },
+        {
+          label: t("workdays.export.cashVariance"),
+          value: variance ?? 0,
+          note: varianceResult,
+          tone: variance !== null && Math.abs(variance) <= 0.01 ? "good" : "warn",
+        },
+        {
+          label: t("workdays.export.withdrawals"),
+          value: approvedWithdrawals,
+          note: `${currency} · ${t("withdraw.status.approved")}`,
+        },
       ],
-      rows: withdrawals.withdrawals.map((w) => [
-        w.date,
-        w.amount,
-        w.status,
-        w.requesterUsername || w.employeeName || "",
-        [w.note, w.reviewNote].filter(Boolean).join(" — "),
+    },
+    tableBlock(
+      "day-cash-movement",
+      t("workdays.cashDrawer"),
+      [
+        col(t("workdays.export.item"), "text", 220),
+        col(`${t("workdays.amount")} (${currency})`, "money", 150),
+        col(t("workdays.export.note"), "text", 320),
+      ],
+      [
+        [t("workdays.opening"), finance.openingAmount, ""],
+        [t("workdays.expected"), finance.cashDrawer.expected, ""],
+        [t("workdays.counted"), finance.cashDrawer.counted ?? "", ""],
+        [t("workdays.variance"), finance.cashDrawer.variance ?? "", varianceResult],
+        [t("workdays.export.withdrawals"), approvedWithdrawals, `${t("withdraw.status.approved")}`],
+        [t("workdays.export.netPosition"), netPosition, t("workdays.cashDrawer")],
+      ],
+    ),
+    tableBlock(
+      "day-cash-methods",
+      t("workdays.export.methodMix"),
+      [
+        col(t("payments.method"), "status", 160),
+        col(`${t("workdays.collected")} (${currency})`, "money", 140),
+        col(`${t("workdays.pending")} (${currency})`, "money", 140),
+        col(`${t("workdays.refunded")} (${currency})`, "money", 140),
+        col(`${t("workdays.export.total")} (${currency})`, "money", 140),
+      ],
+      finance.byMethod.map((row) => [
+        methodLabel(row.method, tOr),
+        row.collected,
+        row.pending,
+        row.refunded,
+        row.net,
       ]),
-    });
+    ),
+  ];
+  if (withdrawals?.withdrawals.length) {
+    cashBlocks.push(
+      tableBlock(
+        "day-withdrawals",
+        t("workdays.export.withdrawals"),
+        [
+          col(t("workdays.export.transactionId"), "text", 130),
+          col(t("dash.date"), "date", 120),
+          col(`${t("workdays.amount")} (${currency})`, "money", 140),
+          col(t("withdraw.requester"), "text", 180),
+          col(t("dash.status"), "status", 120),
+          col(t("withdraw.note"), "text", 280),
+          col(t("withdraw.reviewNote"), "text", 280),
+        ],
+        withdrawals.withdrawals.map((item) => [
+          item.id,
+          item.date,
+          item.amount,
+          item.requesterUsername || item.employeeName || "",
+          statusLabel(item.status, t, tOr),
+          item.note,
+          item.reviewNote,
+        ]),
+        undefined,
+        [t("workdays.export.totals"), "", approvedWithdrawals, "", "", "", ""],
+      ),
+    );
   }
-  return sections;
+  cashBlocks.push(
+    pendingTotal > 0
+      ? {
+          type: "note",
+          tone: "warn",
+          text: `${t("workdays.pending")}: ${formatMoney(pendingTotal, currency)} — ${t("workdays.export.investigate")}.`,
+        }
+      : { type: "note", tone: "good", text: t("workdays.export.reconciled") },
+  );
+  const cashControl: ExportSheet = {
+    name: `06 ${t("workdays.export.finance")}`,
+    tabColor: "C08A3E",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.export.finance"),
+        subtitle: `${formatDayName(workDay.date, lang)} · ${t("workdays.export.controlChecks")}`,
+      },
+      ...cashBlocks,
+    ],
+  };
+
+  const notes: ExportSheet = {
+    name: `07 ${t("workdays.export.notes")}`,
+    tabColor: "7F8C8D",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.export.notes"),
+        subtitle: t("workdays.export.methodology"),
+      },
+      { type: "meta", rows: commonMeta },
+      tableBlock(
+        "day-definitions",
+        t("workdays.export.methodology"),
+        [col(t("workdays.export.item"), "text", 240), col(t("workdays.export.basis"), "text", 680)],
+        [
+          [t("workdays.export.grossSales"), `${t("workdays.orders")} − ${t("dash.cancelled")}`],
+          [t("workdays.paymentsReceived"), `${t("pay.paid")} ${t("workdays.payments")}`],
+          [
+            t("workdays.export.collectionRate"),
+            `${t("workdays.paymentsReceived")} ÷ ${t("workdays.export.grossSales")}`,
+          ],
+          [
+            t("workdays.export.aov"),
+            `${t("workdays.export.grossSales")} ÷ ${t("workdays.orders")}`,
+          ],
+          [
+            t("workdays.export.cashVariance"),
+            `${t("workdays.counted")} − ${t("workdays.expected")}`,
+          ],
+          [t("workdays.export.scope"), t("workdays.export.attribution")],
+        ],
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.sourceSystem")}: PawM Clinic OS. ${t("workdays.export.generatedAt")}: ${generatedAt}.`,
+      },
+    ],
+  };
+
+  return [executive, sales, appointments, payments, staffAndActivity, cashControl, notes];
 }
 
 function allDaysReportSections(
   days: WorkDayExportRow[],
+  currency: string,
+  clinicName: string,
   t: Translate,
   tOr: TranslateOr,
   lang: Lang,
-): ReportSection[] {
-  return [
-    {
-      name: t("workdays.export.summary"),
-      title: t("workdays.export.titleAll"),
-      columns: [
-        t("dash.date"),
-        t("workdays.revenue"),
-        t("workdays.paymentsReceived"),
-        t("workdays.appointments"),
-        t("workdays.orders"),
-        t("workdays.payments"),
-      ],
-      rows: days.map((d) => [
-        formatDayName(d.date, lang),
-        d.revenue,
-        d.paymentsTotal,
-        d.bookings.length,
-        d.orders.length,
-        d.payments.length,
-      ]),
-    },
-    {
-      name: t("workdays.sales"),
-      title: t("workdays.sales"),
-      columns: [
-        t("dash.date"),
-        t("workdays.export.customer"),
-        t("workdays.export.phone"),
-        t("workdays.export.source"),
-        t("payments.amount"),
-        t("dash.status"),
-        t("payments.method"),
-        t("pay.paid"),
-      ],
-      rows: days.flatMap((d) =>
-        d.orders.map((o) => [
-          d.date,
-          o.customerName,
-          o.phone,
-          o.source ?? "store",
-          o.total,
-          o.status,
-          o.paymentMethod,
-          o.paymentStatus,
-        ]),
-      ),
-    },
-    {
-      name: t("workdays.appointments"),
-      title: t("workdays.appointments"),
-      columns: [
-        t("dash.date"),
-        t("dash.time"),
-        t("workdays.export.customer"),
-        t("workdays.export.phone"),
-        t("workdays.export.pet"),
-        t("dash.status"),
-      ],
-      rows: days.flatMap((d) =>
-        d.bookings.map((b) => [d.date, b.time, b.ownerName, b.phone, b.petName, b.status]),
-      ),
-    },
-    {
-      name: t("workdays.payments"),
-      title: t("workdays.payments"),
-      columns: [
-        t("dash.date"),
-        t("payments.title"),
-        t("workdays.category"),
-        t("payments.method"),
-        t("payments.amount"),
-        t("payments.status"),
-      ],
-      rows: days.flatMap((d) =>
-        d.payments.map((p) => [
-          d.date,
-          p.title,
-          tOr(`payments.kind.${p.kind}`, p.kind),
-          tOr(`checkout.method.${p.method}.short`, p.method),
-          p.amount,
-          p.status,
-        ]),
-      ),
-    },
+): ExportSheet[] {
+  const generatedAt = stamp(new Date().toISOString(), lang);
+  const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const allOrders = ordered.flatMap((day) => day.orders);
+  const allBookings = ordered.flatMap((day) => day.bookings);
+  const allPayments = ordered.flatMap((day) => day.payments);
+  const activeOrders = allOrders.filter((order) => order.status !== "cancelled");
+  const totalRevenue = sum(ordered.map((day) => day.revenue));
+  const totalPayments = sum(ordered.map((day) => day.paymentsTotal));
+  const totalBookings = allBookings.length;
+  const totalOrders = activeOrders.length;
+  const totalPaymentRecords = allPayments.length;
+  const avgDaily = ordered.length ? round2(totalRevenue / ordered.length) : 0;
+  const aov = totalOrders ? round2(totalRevenue / totalOrders) : 0;
+  const collectionRate = ratio(totalPayments, totalRevenue);
+  const paidOrders = activeOrders.filter((order) => order.paymentStatus === "paid").length;
+
+  const commonMeta: [string, string][] = [
+    [t("workdays.export.clinic"), clinicName || "—"],
+    [
+      t("workdays.export.period"),
+      ordered.length
+        ? `${ordered[0]?.date ?? "—"} → ${ordered[ordered.length - 1]?.date ?? "—"}`
+        : "—",
+    ],
+    [t("workdays.export.daysCount"), String(ordered.length)],
+    [t("workdays.export.generatedAt"), generatedAt],
+    [t("workdays.export.sourceSystem"), "PawM Clinic OS"],
   ];
+
+  const executive: ExportSheet = {
+    name: `01 ${t("workdays.export.executive")}`,
+    tabColor: "123A63",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.export.titleAll"),
+        subtitle: `${clinicName} · ${ordered.length} ${t("workdays.export.daysCount")}`,
+      },
+      { type: "meta", rows: commonMeta },
+      {
+        type: "kpis",
+        items: [
+          {
+            label: t("workdays.export.grossSales"),
+            value: totalRevenue,
+            note: currency,
+            tone: "good",
+          },
+          {
+            label: t("workdays.paymentsReceived"),
+            value: totalPayments,
+            note: `${totalPaymentRecords} ${t("workdays.payments")}`,
+          },
+          {
+            label: t("workdays.export.avgDaily"),
+            value: avgDaily,
+            note: t("workdays.export.daysCount"),
+          },
+          {
+            label: t("workdays.export.collectionRate"),
+            value: collectionRate,
+            note: `${t("workdays.export.aov")}: ${formatMoney(aov, currency)}`,
+            tone: collectionRate >= 0.95 ? "good" : "warn",
+          },
+        ],
+      },
+      tableBlock(
+        "all-key-results",
+        t("workdays.export.summary"),
+        [
+          col(t("workdays.export.item"), "text", 240),
+          col(t("workdays.count"), "number", 120),
+          col(t("workdays.export.revenueShare"), "percent", 150),
+          col(t("workdays.export.note"), "text", 300),
+        ],
+        [
+          [t("workdays.export.daysCount"), ordered.length, null, ""],
+          [t("workdays.appointments"), totalBookings, null, ""],
+          [
+            t("workdays.orders"),
+            allOrders.length,
+            null,
+            `${totalOrders} ${t("workdays.export.activeOrders")}`,
+          ],
+          [
+            t("workdays.export.paidOrders"),
+            paidOrders,
+            ratio(paidOrders, totalOrders),
+            t("workdays.orders"),
+          ],
+          [
+            t("workdays.payments"),
+            totalPaymentRecords,
+            null,
+            `${t("pay.paid")} ${t("workdays.payments")}`,
+          ],
+        ],
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.methodology")}: ${t("workdays.export.grossSales")} = ${t("workdays.orders")} − ${t("dash.cancelled")}; ${t("workdays.paymentsReceived")} = ${t("pay.paid")} ${t("workdays.payments")}.`,
+      },
+    ],
+  };
+
+  const daily: ExportSheet = {
+    name: `02 ${t("workdays.export.dailyTrend")}`,
+    tabColor: "4A72A0",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.export.dailyTrend"),
+        subtitle: t("workdays.export.titleAll"),
+      },
+      tableBlock(
+        "all-daily-performance",
+        t("workdays.export.dailyTrend"),
+        [
+          col(t("dash.date"), "date", 130),
+          col(t("workdays.revenue"), "money", 140),
+          col(t("workdays.paymentsReceived"), "money", 150),
+          col(t("workdays.export.collectionRate"), "percent", 140),
+          col(t("workdays.appointments"), "number", 120),
+          col(t("workdays.orders"), "number", 110),
+          col(t("workdays.payments"), "number", 110),
+          col(t("workdays.export.aov"), "money", 140),
+        ],
+        ordered.map((day) => {
+          const active = day.orders.filter((order) => order.status !== "cancelled").length;
+          return [
+            day.date,
+            day.revenue,
+            day.paymentsTotal,
+            ratio(day.paymentsTotal, day.revenue),
+            day.bookings.length,
+            day.orders.length,
+            day.payments.length,
+            active ? round2(day.revenue / active) : 0,
+          ];
+        }),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          totalRevenue,
+          totalPayments,
+          collectionRate,
+          totalBookings,
+          totalOrders,
+          totalPaymentRecords,
+          aov,
+        ],
+      ),
+    ],
+  };
+
+  const weekdayGroups = ordered.map((day) => {
+    const date = new Date(`${day.date}T00:00:00`);
+    const label = Number.isNaN(date.getTime())
+      ? "—"
+      : date.toLocaleDateString(lang === "ar" ? "ar-EG" : "en-US", { weekday: "long" });
+    const weekday = Number.isNaN(date.getTime()) ? -1 : date.getDay();
+    return { label, weekday, day };
+  });
+  const weekdayRows = groupRows(weekdayGroups, (row) => row.label)
+    .map(({ key, items }) => {
+      const revenue = sum(items.map((row) => row.day.revenue));
+      return {
+        key,
+        weekday: Math.min(...items.map((row) => row.weekday)),
+        count: items.length,
+        revenue,
+        avg: items.length ? round2(revenue / items.length) : 0,
+        share: ratio(revenue, totalRevenue),
+        orders: items.reduce((total, row) => total + row.day.orders.length, 0),
+        bookings: items.reduce((total, row) => total + row.day.bookings.length, 0),
+      };
+    })
+    .sort((a, b) => a.weekday - b.weekday);
+  daily.blocks.push(
+    tableBlock(
+      "all-weekday-pattern",
+      t("workdays.export.weekdayPattern"),
+      [
+        col(t("dash.date"), "status", 150),
+        col(t("workdays.export.daysCount"), "number", 110),
+        col(t("workdays.revenue"), "money", 140),
+        col(t("workdays.export.avgDaily"), "money", 140),
+        col(t("workdays.export.revenueShare"), "percent", 140),
+        col(t("workdays.orders"), "number", 110),
+        col(t("workdays.appointments"), "number", 120),
+      ],
+      weekdayRows.map((row) => [
+        row.key,
+        row.count,
+        row.revenue,
+        row.avg,
+        row.share,
+        row.orders,
+        row.bookings,
+      ]),
+      undefined,
+      [
+        t("workdays.export.totals"),
+        ordered.length,
+        totalRevenue,
+        avgDaily,
+        1,
+        totalOrders,
+        totalBookings,
+      ],
+    ),
+  );
+
+  const channelGroups = groupRows(activeOrders, (order) => order.source ?? "store").map(
+    ({ key, items }) => {
+      const revenue = sum(items.map((order) => order.total));
+      return {
+        key,
+        count: items.length,
+        revenue,
+        share: ratio(revenue, totalRevenue),
+        paid: items.filter((order) => order.paymentStatus === "paid").length,
+      };
+    },
+  );
+  const salesColumns = [
+    col(t("dash.date"), "date", 120),
+    col(t("workdays.export.transactionId"), "text", 130),
+    col(t("workdays.export.customer"), "text", 180),
+    col(t("workdays.export.phone"), "text", 140),
+    col(t("workdays.export.source"), "status", 140),
+    col(t("dash.status"), "status", 120),
+    col(t("workdays.export.paymentStatus"), "status", 130),
+    col(t("payments.method"), "status", 120),
+    col(`${t("workdays.amount")} (${currency})`, "money", 130),
+  ];
+  const sales: ExportSheet = {
+    name: `03 ${t("workdays.sales")}`,
+    tabColor: "6B8FB4",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.sales"),
+        subtitle: t("workdays.export.titleAll"),
+      },
+      tableBlock(
+        "all-sales-ledger",
+        t("workdays.export.ledger"),
+        salesColumns,
+        ordered.flatMap((day) =>
+          day.orders.map((order) => [
+            day.date,
+            order.id,
+            order.customerName || "—",
+            order.phone || "—",
+            sourceLabel(order.source, t, tOr),
+            statusLabel(order.status, t, tOr),
+            paymentStatusLabel(order.paymentStatus, t),
+            methodLabel(order.paymentMethod, tOr),
+            order.total,
+          ]),
+        ),
+        undefined,
+        [t("workdays.export.totals"), "", "", "", "", "", "", "", totalRevenue],
+      ),
+      tableBlock(
+        "all-channel-mix",
+        t("workdays.export.source"),
+        [
+          col(t("workdays.export.source"), "status", 160),
+          col(t("workdays.count"), "number", 110),
+          col(t("workdays.revenue"), "money", 150),
+          col(t("workdays.export.revenueShare"), "percent", 140),
+          col(t("workdays.export.paidOrders"), "number", 130),
+          col(t("workdays.export.openOrders"), "number", 130),
+        ],
+        channelGroups.map((group) => [
+          sourceLabel(group.key, t, tOr),
+          group.count,
+          group.revenue,
+          group.share,
+          group.paid,
+          group.count - group.paid,
+        ]),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          totalOrders,
+          totalRevenue,
+          1,
+          paidOrders,
+          totalOrders - paidOrders,
+        ],
+      ),
+    ],
+  };
+
+  const bookingStatusGroups = groupRows(allBookings, (booking) => booking.status ?? "");
+  const appointments: ExportSheet = {
+    name: `04 ${t("workdays.appointments")}`,
+    tabColor: "3F8C7A",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.appointments"),
+        subtitle: t("workdays.export.titleAll"),
+      },
+      tableBlock(
+        "all-appointments-ledger",
+        t("workdays.export.ledger"),
+        [
+          col(t("dash.date"), "date", 120),
+          col(t("workdays.export.transactionId"), "text", 130),
+          col(t("workdays.export.time"), "text", 90),
+          col(t("workdays.export.customer"), "text", 180),
+          col(t("workdays.export.phone"), "text", 140),
+          col(t("workdays.export.pet"), "text", 140),
+          col(t("dash.status"), "status", 120),
+        ],
+        ordered.flatMap((day) =>
+          day.bookings.map((booking) => [
+            day.date,
+            booking.id,
+            booking.time,
+            booking.ownerName || "—",
+            booking.phone || "—",
+            booking.petName || "—",
+            statusLabel(booking.status, t, tOr),
+          ]),
+        ),
+        undefined,
+        [t("workdays.export.totals"), "", "", "", "", "", totalBookings],
+      ),
+      tableBlock(
+        "all-appointment-status",
+        t("workdays.export.statusExposure"),
+        [
+          col(t("dash.status"), "status", 200),
+          col(t("workdays.count"), "number", 120),
+          col(t("workdays.export.revenueShare"), "percent", 150),
+        ],
+        bookingStatusGroups.map(({ key, items }) => [
+          statusLabel(key, t, tOr),
+          items.length,
+          ratio(items.length, totalBookings),
+        ]),
+        undefined,
+        [t("workdays.export.totals"), totalBookings, 1],
+      ),
+    ],
+  };
+
+  const methodGroups = groupRows(allPayments, (payment) => payment.method ?? "").map(
+    ({ key, items }) => ({
+      key,
+      count: items.length,
+      amount: sum(items.map((payment) => payment.amount)),
+    }),
+  );
+  const kindGroups = groupRows(allPayments, (payment) => payment.kind ?? "").map(
+    ({ key, items }) => ({
+      key,
+      count: items.length,
+      amount: sum(items.map((payment) => payment.amount)),
+    }),
+  );
+  const paymentsSheet: ExportSheet = {
+    name: `05 ${t("workdays.payments")}`,
+    tabColor: "C08A3E",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.payments"),
+        subtitle: t("workdays.export.titleAll"),
+      },
+      tableBlock(
+        "all-payments-ledger",
+        t("workdays.export.ledger"),
+        [
+          col(t("dash.date"), "date", 120),
+          col(t("workdays.export.transactionId"), "text", 130),
+          col(t("payments.title"), "text", 200),
+          col(t("workdays.category"), "status", 140),
+          col(t("payments.method"), "status", 130),
+          col(`${t("workdays.amount")} (${currency})`, "money", 140),
+          col(t("payments.status"), "status", 130),
+        ],
+        ordered.flatMap((day) =>
+          day.payments.map((payment) => [
+            day.date,
+            payment.id,
+            payment.title,
+            kindLabel(payment.kind, tOr),
+            methodLabel(payment.method, tOr),
+            payment.amount,
+            paymentStatusLabel(payment.status, t),
+          ]),
+        ),
+        undefined,
+        [
+          t("workdays.export.totals"),
+          "",
+          "",
+          "",
+          "",
+          sum(allPayments.map((payment) => payment.amount)),
+          "",
+        ],
+      ),
+      tableBlock(
+        "all-method-mix",
+        t("workdays.export.methodMix"),
+        [
+          col(t("payments.method"), "status", 180),
+          col(t("workdays.count"), "number", 120),
+          col(`${t("workdays.amount")} (${currency})`, "money", 150),
+          col(t("workdays.export.revenueShare"), "percent", 150),
+        ],
+        methodGroups.map((group) => [
+          methodLabel(group.key, tOr),
+          group.count,
+          group.amount,
+          ratio(group.amount, sum(allPayments.map((payment) => payment.amount))),
+        ]),
+      ),
+      tableBlock(
+        "all-kind-mix",
+        t("workdays.export.kindMix"),
+        [
+          col(t("workdays.category"), "status", 180),
+          col(t("workdays.count"), "number", 120),
+          col(`${t("workdays.amount")} (${currency})`, "money", 150),
+        ],
+        kindGroups.map((group) => [kindLabel(group.key, tOr), group.count, group.amount]),
+      ),
+    ],
+  };
+
+  const notes: ExportSheet = {
+    name: `06 ${t("workdays.export.notes")}`,
+    tabColor: "7F8C8D",
+    freezeRows: 1,
+    blocks: [
+      {
+        type: "heading",
+        title: t("workdays.export.notes"),
+        subtitle: t("workdays.export.methodology"),
+      },
+      { type: "meta", rows: commonMeta },
+      tableBlock(
+        "all-definitions",
+        t("workdays.export.methodology"),
+        [col(t("workdays.export.item"), "text", 240), col(t("workdays.export.basis"), "text", 680)],
+        [
+          [t("workdays.export.grossSales"), `${t("workdays.orders")} − ${t("dash.cancelled")}`],
+          [t("workdays.paymentsReceived"), `${t("pay.paid")} ${t("workdays.payments")}`],
+          [
+            t("workdays.export.collectionRate"),
+            `${t("workdays.paymentsReceived")} ÷ ${t("workdays.export.grossSales")}`,
+          ],
+          [
+            t("workdays.export.aov"),
+            `${t("workdays.export.grossSales")} ÷ ${t("workdays.orders")}`,
+          ],
+          [t("workdays.export.scope"), t("workdays.export.attribution")],
+        ],
+      ),
+      {
+        type: "note",
+        text: `${t("workdays.export.sourceSystem")}: PawM Clinic OS. ${t("workdays.export.generatedAt")}: ${generatedAt}.`,
+      },
+    ],
+  };
+
+  return [executive, daily, sales, appointments, paymentsSheet, notes];
 }
 
 function StaffShiftCard({
@@ -1026,6 +2066,7 @@ function OrdersCard({
 function WorkDayDetailView({
   workDay,
   currency,
+  clinicName,
   busy,
   withdrawals,
   withdrawalsLoading,
@@ -1037,6 +2078,7 @@ function WorkDayDetailView({
 }: {
   workDay: WorkDayDetail;
   currency: string;
+  clinicName: string;
   busy: boolean;
   withdrawals: CashWithdrawalDay | null;
   withdrawalsLoading: boolean;
@@ -1082,10 +2124,11 @@ function WorkDayDetailView({
         .reduce((sum, payment) => sum + payment.amount, 0);
 
   const reportTitle = `${t("workdays.export.titleDay")} — ${formatDayName(workDay.date, lang)}`;
-  const sections = () => dayReportSections(workDay, withdrawals, currency, t, tOr, lang);
+  const sections = () =>
+    dayReportSections(workDay, withdrawals, currency, clinicName, t, tOr, lang);
   const exportExcel = () => {
     try {
-      downloadExcel(`${workDay.date}-workday.xls`, sections() as ExportSheet[]);
+      downloadExcel(`${workDay.date}-workday.xls`, sections());
     } catch (err) {
       console.error(err);
       toast.error(t("dash.toast.error"));
@@ -1377,10 +2420,12 @@ function WorkDayDetailView({
 function WorkDayFolders({
   workDays,
   currency,
+  clinicName,
   onOpen,
 }: {
   workDays: WorkDaySummary[];
   currency: string;
+  clinicName: string;
   onOpen: (date: string) => void;
 }) {
   const { t, tOr, lang } = useI18n();
@@ -1391,9 +2436,9 @@ function WorkDayFolders({
     setExporting(true);
     try {
       const days = await loadWorkDaysExport();
-      const sections = allDaysReportSections(days, t, tOr, lang);
+      const sections = allDaysReportSections(days, currency, clinicName, t, tOr, lang);
       if (format === "excel") {
-        downloadExcel("all-workdays.xls", sections as ExportSheet[]);
+        downloadExcel("all-workdays.xls", sections);
       } else {
         printReport(t("workdays.export.titleAll"), sections, lang);
       }
@@ -1585,6 +2630,7 @@ export function WorkdaysPanel() {
         key={openDay}
         workDay={workDay}
         currency={settings.currency}
+        clinicName={settings.name}
         busy={busy}
         withdrawals={withdrawals}
         withdrawalsLoading={withdrawalsLoading}
@@ -1604,6 +2650,7 @@ export function WorkdaysPanel() {
     <WorkDayFolders
       workDays={workDays}
       currency={settings.currency}
+      clinicName={settings.name}
       onOpen={(date) => setOpenDay(date)}
     />
   );

@@ -171,6 +171,8 @@ export type WalkInClientSummary = {
   phone: string;
   email: string;
   petsCount: number;
+  /** Distinct clinic days: appointments, POS sales and visit payments. */
+  visitsCount: number;
   bookingsCount: number;
   ordersCount: number;
   totalPaid: number;
@@ -250,6 +252,7 @@ export type ClientDetail = {
   orders: Order[];
   payments: Payment[];
   stats: {
+    visitsCount: number;
     bookingsCount: number;
     completedCount: number;
     paidVisit: number;

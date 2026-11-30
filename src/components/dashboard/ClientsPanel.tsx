@@ -190,7 +190,7 @@ function ClientDetailView({ id, onBack }: { id: string; onBack: () => void }) {
             </span>
           )}
           <span className="inline-flex items-center gap-1.5">
-            <Users className="size-3.5" /> {t("clients.visits")}: {detail.stats.bookingsCount}
+            <Users className="size-3.5" /> {t("clients.visits")}: {detail.stats.visitsCount}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <PawPrint className="size-3.5" /> {t("clients.pets")}: {detail.pets.length}
@@ -201,7 +201,7 @@ function ClientDetailView({ id, onBack }: { id: string; onBack: () => void }) {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SummaryCard
           label={t("clients.stats.visits")}
-          value={String(detail.stats.bookingsCount)}
+          value={String(detail.stats.visitsCount)}
           icon={CalendarDays}
           tone="text-primary"
         />
@@ -804,7 +804,7 @@ function WalkInClientDetailView({ id, onBack }: { id: string; onBack: () => void
             </span>
           )}
           <span className="inline-flex items-center gap-1.5">
-            <CalendarDays className="size-3.5" /> {t("clients.visits")}: {detail.bookingsCount}
+            <CalendarDays className="size-3.5" /> {t("clients.visits")}: {detail.visitsCount}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <ReceiptText className="size-3.5" /> {t("clients.orders")}: {detail.ordersCount}
@@ -1004,7 +1004,7 @@ function WalkInClientsTab() {
                       <TableCell className="text-xs text-muted-foreground">
                         {c.phone || c.email || "—"}
                       </TableCell>
-                      <TableCell>{c.bookingsCount}</TableCell>
+                      <TableCell>{c.visitsCount}</TableCell>
                       <TableCell>{c.ordersCount}</TableCell>
                       <TableCell className="text-end text-success">
                         {formatMoney(c.totalPaid, settings.currency)}
