@@ -36,14 +36,46 @@ import { cn } from "@/lib/utils";
 import { Field } from "./dashboard-helpers";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 
-const EMPTY_ITEM: RxItem = {
+const EMPTY_MED: RxItem = {
+  kind: "medication",
   medication: "",
   dose: "",
   frequency: "",
   route: "",
   duration: "",
   note: "",
+  species: "",
+  category: "",
+  item: "",
 };
+
+function normalizeRxItem(item: Partial<RxItem>): RxItem {
+  const kind = item.kind === "care" ? "care" : "medication";
+  return {
+    ...EMPTY_MED,
+    ...item,
+    kind,
+    medication: item.medication ?? "",
+    dose: item.dose ?? "",
+    frequency: item.frequency ?? "",
+    route: item.route ?? "",
+    duration: item.duration ?? "",
+    note: item.note ?? "",
+    species: item.species ?? "",
+    category: item.category ?? "",
+    item: item.item ?? (kind === "care" ? (item.medication ?? "") : ""),
+  };
+}
+
+function splitItems(items?: RxItem[] | null) {
+  const normalized = (items ?? []).map(normalizeRxItem);
+  const meds = normalized.filter((i) => i.kind !== "care");
+  const care = normalized.filter((i) => i.kind === "care");
+  return {
+    meds: meds.length > 0 ? meds : [{ ...EMPTY_MED }],
+    care,
+  };
+}
 
 type RxStatus = "draft" | "issued" | "void";
 
@@ -82,11 +114,9 @@ export function PrescriptionBuilderDialog({
     preset?.bookingId ?? editing?.booking?.id ?? null,
   );
   const [diagnosis, setDiagnosis] = useState(preset?.diagnosis ?? editing?.diagnosis ?? "");
-  const [items, setItems] = useState<RxItem[]>(
-    editing?.items?.length
-      ? editing.items.map((i) => ({ ...EMPTY_ITEM, ...i }))
-      : [{ ...EMPTY_ITEM }],
-  );
+  const initial = splitItems(editing?.items);
+  const [items, setItems] = useState<RxItem[]>(initial.meds);
+  const [careItems, setCareItems] = useState<RxItem[]>(initial.care);
   const [instructions, setInstructions] = useState(editing?.instructions ?? "");
   const [followUpDate, setFollowUpDate] = useState((editing?.followUpDate ?? "").slice(0, 10));
   const [status, setStatus] = useState<RxStatus>(
@@ -132,16 +162,28 @@ export function PrescriptionBuilderDialog({
   const addPlanItem = () => {
     const cat = plan.find((c) => c.label === planCategory);
     if (!cat || !planItem) return;
-    setItems((list) => [
-      ...list,
-      { ...EMPTY_ITEM, medication: planItem, ...cat.defaults, note: cat.label },
-    ]);
+    const line = normalizeRxItem({
+      kind: "care",
+      medication: planItem,
+      species: planSpecies,
+      category: cat.label,
+      item: planItem,
+      ...cat.defaults,
+    });
+    if (items.length + careItems.length >= 30) return;
+    setCareItems((list) => [...list, line]);
   };
 
   const valid =
     Boolean(doctorId) &&
+    diagnosis.trim().length > 0 &&
+    Boolean(followUpDate) &&
     items.length > 0 &&
     items.every((i) => i.medication.trim() && i.dose.trim() && i.frequency.trim()) &&
+    careItems.length > 0 &&
+    careItems.every(
+      (i) => (i.species ?? "").trim() && (i.category ?? "").trim() && (i.item ?? "").trim(),
+    ) &&
     (isWalkIn ? patientName.trim().length > 0 : true);
 
   const setItem = (index: number, key: keyof RxItem, value: string) =>
@@ -152,13 +194,17 @@ export function PrescriptionBuilderDialog({
     setBusy(true);
     const payload = {
       diagnosis: diagnosis.trim(),
-      items: items.map((i) => ({
+      items: [...items, ...careItems].map((i) => ({
+        kind: i.kind ?? "medication",
         medication: i.medication.trim(),
         dose: i.dose.trim(),
         frequency: i.frequency.trim(),
         route: i.route.trim(),
         duration: i.duration.trim(),
         note: i.note.trim(),
+        species: (i.species ?? "").trim(),
+        category: (i.category ?? "").trim(),
+        item: (i.item ?? "").trim(),
       })),
       instructions: instructions.trim(),
       followUpDate,
@@ -380,6 +426,29 @@ export function PrescriptionBuilderDialog({
                     <Plus className="size-3.5" /> {t("rx.builder.add")}
                   </Button>
                 </div>
+                {careItems.length > 0 && (
+                  <ul className="mt-3 space-y-1 border-t border-border pt-2">
+                    {careItems.map((c, i) => (
+                      <li key={i} className="flex items-center justify-between gap-2 text-xs">
+                        <span>
+                          <span className="font-medium">{c.item || c.medication}</span>
+                          <span className="text-muted-foreground">
+                            {c.species ? ` · ${c.species}` : ""}
+                            {c.category ? ` · ${c.category}` : ""}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="text-muted-foreground hover:text-destructive"
+                          aria-label={t("rx.builder.removeLine")}
+                          onClick={() => setCareItems((list) => list.filter((_, j) => j !== i))}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
             <div className="flex items-center justify-between">
@@ -391,7 +460,7 @@ export function PrescriptionBuilderDialog({
                 size="sm"
                 variant="outline"
                 className="h-7"
-                onClick={() => setItems((list) => [...list, { ...EMPTY_ITEM }])}
+                onClick={() => setItems((list) => [...list, { ...EMPTY_MED }])}
                 disabled={busy || items.length >= 30}
               >
                 <Plus className="size-3.5" /> {t("rx.builder.addLine")}

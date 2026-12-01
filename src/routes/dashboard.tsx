@@ -1035,7 +1035,14 @@ function DashboardPage() {
       {tab === "clients" && <ClientsPanel />}
       {tab === "doctors" && <DoctorsPanel />}
       {tab === "services" && <ServicesPanel />}
-      {tab === "prescriptions" && <PrescriptionsPanel />}
+      {tab === "prescriptions" && (
+        <PrescriptionsPanel
+          {...(search.record ? { focusPrescriptionId: search.record } : {})}
+          onClearFocus={() => {
+            void navigate({ to: "/dashboard", search: { tab: "prescriptions" } });
+          }}
+        />
+      )}
       {tab === "products" && <ProductsPanel />}
       {tab === "orders" && <OrdersPanel />}
       {tab === "reviews" && <ReviewsPanel />}

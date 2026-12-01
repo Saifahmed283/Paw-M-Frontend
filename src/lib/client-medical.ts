@@ -19,12 +19,30 @@ export type Pet = {
 };
 
 export type RxItem = {
+  kind?: "medication" | "care";
   medication: string;
   dose: string;
   frequency: string;
   route: string;
   duration: string;
   note: string;
+  species?: string;
+  category?: string;
+  item?: string;
+};
+
+export type UpcomingFollowUp = {
+  id: string;
+  rxNumber: string;
+  followUpDate: string;
+  diagnosis: string;
+  petName?: string | null;
+  petSpecies?: string | null;
+  status: Prescription["status"];
+  daysUntil: number;
+  pet?: { id: string; name: string } | null;
+  doctor?: { id: string; name: string } | null;
+  client?: { id: string; fullName: string; phone: string } | null;
 };
 
 export type SignatureSnapshot = {
@@ -169,6 +187,10 @@ export async function listPrescriptions(params?: {
   if (params?.petId) q.set("petId", params.petId);
   if (params?.status) q.set("status", params.status);
   return api.get<Prescription[]>(`/prescriptions${q.size ? `?${q.toString()}` : ""}`);
+}
+
+export async function listUpcomingPrescriptionFollowUps(days = 7): Promise<UpcomingFollowUp[]> {
+  return api.get<UpcomingFollowUp[]>(`/prescriptions/follow-ups/upcoming?days=${days}`);
 }
 
 export type PrescriptionInput = {

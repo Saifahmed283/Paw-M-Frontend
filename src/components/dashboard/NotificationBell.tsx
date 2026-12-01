@@ -49,6 +49,7 @@ const TYPE_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   broadcast: Bell,
   order: ShoppingBag,
   booking: CalendarCheck,
+  follow_up: CalendarCheck,
 };
 
 function extractList(res: Notification[] | NotificationPage | null | undefined): Notification[] {
@@ -65,8 +66,10 @@ function targetTabFor(notification: Notification): string | null {
       : {};
   if (data["orderId"] != null) return "orders";
   if (data["bookingId"] != null) return "requests";
+  if (data["prescriptionId"] != null) return "prescriptions";
   if (notification.type === "order") return "orders";
   if (notification.type === "booking") return "requests";
+  if (notification.type === "follow_up") return "prescriptions";
   if (notification.type === "payroll") return "payroll";
   return null;
 }
@@ -250,6 +253,6 @@ function extractRecordId(notification: Notification): string | number | undefine
     notification.data && typeof notification.data === "object"
       ? (notification.data as Record<string, unknown>)
       : {};
-  const value = data["orderId"] ?? data["bookingId"];
+  const value = data["orderId"] ?? data["bookingId"] ?? data["prescriptionId"];
   return typeof value === "string" || typeof value === "number" ? value : undefined;
 }

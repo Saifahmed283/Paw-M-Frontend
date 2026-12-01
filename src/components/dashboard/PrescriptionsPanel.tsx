@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, FileText, Pencil, Plus, Printer } from "lucide-react";
+import { Ban, CalendarClock, Download, FileText, Pencil, Plus, Printer } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,13 @@ import {
   useSortState,
 } from "@/components/dash-grid";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { listPrescriptions, updatePrescription, type Prescription } from "@/lib/client-medical";
+import {
+  listPrescriptions,
+  listUpcomingPrescriptionFollowUps,
+  updatePrescription,
+  type Prescription,
+} from "@/lib/client-medical";
+import { exportPrescriptionPdf } from "@/lib/rx-pdf";
 import { PrescriptionDocument, PrintCss } from "@/components/PrescriptionDocument";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -33,7 +39,13 @@ import { PrescriptionBuilderDialog } from "./PrescriptionBuilderDialog";
 
 type StatusFilter = "all" | "draft" | "issued" | "void";
 
-export function PrescriptionsPanel() {
+export function PrescriptionsPanel({
+  focusPrescriptionId,
+  onClearFocus,
+}: {
+  focusPrescriptionId?: string;
+  onClearFocus?: () => void;
+}) {
   const { t, lang } = useI18n();
   const qc = useQueryClient();
   const {
@@ -53,7 +65,14 @@ export function PrescriptionsPanel() {
   const [viewing, setViewing] = useState<Prescription | null>(null);
   const [pendingVoid, setPendingVoid] = useState<Prescription | null>(null);
   const [voiding, setVoiding] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const documentRef = useRef<HTMLDivElement>(null);
   const { sort, toggle } = useSortState("createdAt", "desc");
+
+  const { data: followUps = [] } = useQuery({
+    queryKey: ["prescription-follow-ups"],
+    queryFn: () => listUpcomingPrescriptionFollowUps(7),
+  });
 
   const comparators: Record<string, (a: Prescription, b: Prescription) => number> = {
     // Comparators are ascending; sortedSlice reverses them for "desc".
@@ -84,7 +103,35 @@ export function PrescriptionsPanel() {
   // The text/status filters are applied above, so the pager must return to page 1.
   useEffect(() => grid.setPage(1), [filter, query, grid.setPage]);
 
-  const refresh = () => qc.invalidateQueries({ queryKey: ["prescriptions"] });
+  useEffect(() => {
+    if (!focusPrescriptionId || prescriptions.length === 0) return;
+    const rx = prescriptions.find((p) => p.id === focusPrescriptionId);
+    if (rx) setViewing(rx);
+    onClearFocus?.();
+  }, [focusPrescriptionId, prescriptions, onClearFocus]);
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["prescriptions"] });
+    qc.invalidateQueries({ queryKey: ["prescription-follow-ups"] });
+  };
+
+  const exportPdf = async () => {
+    if (!viewing || !documentRef.current || exporting) return;
+    setExporting(true);
+    try {
+      await exportPrescriptionPdf(documentRef.current, viewing);
+      toast.success(t("rx.exported"));
+    } catch {
+      toast.error(t("rx.exportFailed"));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const selectFollowUp = (id: string) => {
+    const rx = prescriptions.find((p) => p.id === id);
+    if (rx) setViewing(rx);
+  };
 
   const confirmVoid = async () => {
     if (!pendingVoid || voiding) return;
@@ -156,6 +203,32 @@ export function PrescriptionsPanel() {
           </ToggleGroup>
         </div>
 
+        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
+            <CalendarClock className="size-4" /> {t("rx.followUps.title")}
+          </div>
+          {followUps.length === 0 ? (
+            <p className="mt-1 text-xs text-amber-800">{t("rx.followUps.empty")}</p>
+          ) : (
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {followUps.map((f) => (
+                <li key={f.id}>
+                  <button
+                    type="button"
+                    className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-start text-xs hover:border-amber-500"
+                    onClick={() => selectFollowUp(f.id)}
+                  >
+                    <span className="font-semibold">{f.petName || f.pet?.name || f.rxNumber}</span>
+                    <span className="ms-1 text-amber-800">
+                      {formatDate(f.followUpDate, lang)} · {followUpTiming(f.daysUntil, t)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>
@@ -165,6 +238,7 @@ export function PrescriptionsPanel() {
                 <TableHead>{t("rx.table.owner")}</TableHead>
                 <TableHead>{t("rx.table.clinician")}</TableHead>
                 <TableHead>{t("rx.table.issued")}</TableHead>
+                <TableHead>{t("rx.table.followUp")}</TableHead>
                 <TableHead>{t("rx.table.status")}</TableHead>
                 <TableHead className="text-end">{t("rx.table.actions")}</TableHead>
               </TableRow>
@@ -172,14 +246,14 @@ export function PrescriptionsPanel() {
             <TableBody>
               {isLoading && (
                 <TableRow>
-                  <TableCell colSpan={7} className="h-32 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={8} className="h-32 text-center text-sm text-muted-foreground">
                     {t("dash.loading")}
                   </TableCell>
                 </TableRow>
               )}
               {!isLoading && isError && (
                 <TableRow>
-                  <TableCell colSpan={7} className="h-32 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={8} className="h-32 text-center text-sm text-muted-foreground">
                     <p>{t("dash.errorLoad")}</p>
                     <Button size="sm" variant="outline" className="mt-2" onClick={() => refetch()}>
                       {t("dash.retry")}
@@ -189,7 +263,7 @@ export function PrescriptionsPanel() {
               )}
               {!isLoading && !isError && grid.slice.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={7} className="h-32 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={8} className="h-32 text-center text-sm text-muted-foreground">
                     {filter === "all"
                       ? t("rx.empty")
                       : t("rx.emptyFiltered", { status: t(`rx.status.${filter}`) })}
@@ -217,6 +291,9 @@ export function PrescriptionsPanel() {
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                       {rx.issuedAt ? formatDate(rx.issuedAt, lang) : "—"}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                      {rx.followUpDate ? formatDate(rx.followUpDate, lang) : "—"}
                     </TableCell>
                     <TableCell>
                       <StatusPill status={rx.status} />
@@ -288,17 +365,22 @@ export function PrescriptionsPanel() {
       )}
       {viewing && (
         <Dialog open onOpenChange={(o) => !o && setViewing(null)}>
-          <DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-2xl">
+          <DialogContent className="max-h-[90dvh] overflow-y-auto p-0 sm:max-w-4xl">
             <DialogHeader className="sr-only">
               <DialogTitle>{viewing.rxNumber}</DialogTitle>
             </DialogHeader>
             <div className="no-print flex flex-wrap items-center gap-2 px-6 pt-4">
+              <Button size="sm" onClick={exportPdf} disabled={exporting}>
+                <Download className="size-4" /> {exporting ? t("rx.exporting") : t("rx.exportPdf")}
+              </Button>
               <Button size="sm" variant="outline" onClick={() => window.print()}>
                 <Printer className="size-4" /> {t("rx.print")}
               </Button>
             </div>
-            <div className="print-sheet px-6 pb-6">
-              <PrescriptionDocument rx={viewing} />
+            <div className="overflow-x-auto px-6 pb-6">
+              <div ref={documentRef}>
+                <PrescriptionDocument rx={viewing} />
+              </div>
             </div>
           </DialogContent>
         </Dialog>
@@ -313,6 +395,14 @@ export function PrescriptionsPanel() {
       />
     </Card>
   );
+}
+
+type Translator = (key: string, params?: Record<string, string>) => string;
+
+function followUpTiming(days: number, t: Translator): string {
+  if (days <= 0) return t("rx.followUps.today");
+  if (days === 1) return t("rx.followUps.tomorrow");
+  return t("rx.followUps.inDays", { days: String(days) });
 }
 
 function StatusPill({ status }: { status: Prescription["status"] }) {

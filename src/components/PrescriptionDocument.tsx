@@ -13,6 +13,44 @@ function formatDate(input?: string | Date | null): string {
   });
 }
 
+function formatDateOnly(input?: string | null): string {
+  if (!input) return "—";
+  const match = String(input).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return formatDate(input);
+  const d = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(d.getTime()) ? "—" : formatDate(d);
+}
+
+const isCareItem = (item: { kind?: string }) => item.kind === "care";
+
+function clinicDay(d = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Cairo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+function followUpStatus(value?: string | null): string {
+  const day = String(value ?? "").slice(0, 10);
+  if (!day) return "Not scheduled";
+  const today = clinicDay();
+  if (day < today) return "Overdue";
+  if (day === today) return "Due today";
+  const days = Math.round(
+    (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000,
+  );
+  if (days === 1) return "Due tomorrow";
+  return `In ${days} days`;
+}
+
+function statusLabel(status: Prescription["status"]): string {
+  if (status === "void") return "VOID";
+  if (status === "draft") return "DRAFT";
+  return "ISSUED";
+}
+
 function verifyUrl(code: string): string {
   if (typeof window === "undefined") return `/rx/verify?code=${encodeURIComponent(code)}`;
   return `${window.location.origin}/rx/verify?code=${encodeURIComponent(code)}`;
@@ -42,9 +80,12 @@ function useQrDataUrl(value: string | null): string | null {
 
 export function PrescriptionDocument({ rx }: { rx: Prescription }) {
   const qr = useQrDataUrl(rx.status === "void" ? null : verifyUrl(rx.verifyCode));
+  const medItems = rx.items.filter((i) => !isCareItem(i));
+  const careItems = rx.items.filter(isCareItem);
+  const visibleMeds = medItems;
 
   return (
-    <div className="bg-white text-zinc-900">
+    <div className="rx-document w-[794px] bg-white text-zinc-900">
       <div className="border-b-4 border-zinc-900 px-8 py-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -75,7 +116,7 @@ export function PrescriptionDocument({ rx }: { rx: Prescription }) {
                     : "bg-emerald-100 text-emerald-700"
               }`}
             >
-              {rx.status === "void" ? "VOID" : rx.status === "draft" ? "DRAFT" : "ISSUED"}
+              {statusLabel(rx.status)}
             </p>
           </div>
         </div>
@@ -111,7 +152,7 @@ export function PrescriptionDocument({ rx }: { rx: Prescription }) {
 
         <div className="mt-5">
           <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            Medications
+            Medication lines
           </p>
           <table className="mt-2 w-full border-collapse text-sm">
             <thead>
@@ -127,37 +168,91 @@ export function PrescriptionDocument({ rx }: { rx: Prescription }) {
               </tr>
             </thead>
             <tbody>
-              {rx.items.map((item, i) => (
+              {visibleMeds.map((item, i) => (
                 <tr key={i}>
                   <td className="border border-zinc-200 px-2 py-1.5 font-medium">
-                    {item.medication}
+                    {item.medication || "—"}
                   </td>
-                  <td className="border border-zinc-200 px-2 py-1.5">{item.dose}</td>
-                  <td className="border border-zinc-200 px-2 py-1.5">{item.frequency}</td>
-                  <td className="border border-zinc-200 px-2 py-1.5">{item.route}</td>
-                  <td className="border border-zinc-200 px-2 py-1.5">{item.duration}</td>
-                  <td className="border border-zinc-200 px-2 py-1.5">{item.note}</td>
+                  <td className="border border-zinc-200 px-2 py-1.5">{item.dose || "—"}</td>
+                  <td className="border border-zinc-200 px-2 py-1.5">{item.frequency || "—"}</td>
+                  <td className="border border-zinc-200 px-2 py-1.5">{item.route || "—"}</td>
+                  <td className="border border-zinc-200 px-2 py-1.5">{item.duration || "—"}</td>
+                  <td className="border border-zinc-200 px-2 py-1.5">{item.note || "—"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
 
-        {(rx.instructions || rx.followUpDate) && (
+        {careItems.length > 0 && (
           <div className="mt-5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+              Care plan
+            </p>
+            <table className="mt-2 w-full border-collapse text-sm">
+              <thead>
+                <tr>
+                  {["Species", "Category", "Care item", "Note"].map((h) => (
+                    <th
+                      key={h}
+                      className="border border-zinc-300 bg-zinc-100 px-2 py-1.5 text-left text-xs font-semibold uppercase tracking-wide text-zinc-600"
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {careItems.map((item, i) => (
+                  <tr key={i}>
+                    <td className="border border-zinc-200 px-2 py-1.5">
+                      {item.species || rx.petSpecies || "—"}
+                    </td>
+                    <td className="border border-zinc-200 px-2 py-1.5">{item.category || "—"}</td>
+                    <td className="border border-zinc-200 px-2 py-1.5 font-medium">
+                      {item.item || item.medication || "—"}
+                    </td>
+                    <td className="border border-zinc-200 px-2 py-1.5">{item.note || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
               Instructions
             </p>
             <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-800">
               {rx.instructions || "—"}
             </p>
-            {rx.followUpDate && (
-              <p className="mt-2 text-sm text-zinc-700">
-                <span className="font-semibold">Follow-up:</span> {formatDate(rx.followUpDate)}
+          </div>
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+              Follow-up
+            </p>
+            <p className="mt-1 text-sm font-semibold text-zinc-900">
+              {formatDateOnly(rx.followUpDate)}
+            </p>
+            <p className="mt-1 text-xs text-zinc-600">
+              Follow-up status:{" "}
+              <span className="font-semibold">{followUpStatus(rx.followUpDate)}</span>
+            </p>
+            <p className="mt-1 text-xs text-zinc-600">
+              Prescription status:{" "}
+              <span className="font-semibold">
+                {rx.status === "void" ? "Voided" : rx.status === "draft" ? "Draft" : "Issued"}
+              </span>
+            </p>
+            {rx.status === "issued" && rx.followUpDate && (
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Staff is alerted in the dashboard one day before the follow-up date.
               </p>
             )}
           </div>
-        )}
+        </div>
 
         <div className="mt-8 flex items-end justify-between gap-6">
           <div className="flex-1">
@@ -226,9 +321,14 @@ export function PrintCss() {
       @media print {
         @page { size: A4; margin: 0; }
         body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-        header, footer { display: none !important; }
+        body * { visibility: hidden !important; }
+        .rx-document, .rx-document * { visibility: visible !important; }
+        .rx-document {
+          position: fixed !important;
+          inset: 0 auto auto 0 !important;
+          width: 210mm !important;
+        }
         .no-print { display: none !important; }
-        .print-sheet { box-shadow: none !important; border: none !important; }
       }
     `}</style>
   );
