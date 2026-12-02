@@ -196,7 +196,9 @@ export function NotificationBell() {
                 await enableWebPush();
                 setPushMessage("Notifications enabled on this device.");
               } catch (error) {
-                setPushMessage(error instanceof Error ? error.message : "Could not enable notifications.");
+                setPushMessage(
+                  error instanceof Error ? error.message : "Could not enable notifications.",
+                );
               } finally {
                 setPushBusy(false);
               }
@@ -204,7 +206,11 @@ export function NotificationBell() {
           >
             {pushBusy ? "Enabling notifications…" : "Enable device notifications"}
           </Button>
-          {pushMessage && <p role="status" className="mt-2 text-xs text-muted-foreground">{pushMessage}</p>}
+          {pushMessage && (
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
+              {pushMessage}
+            </p>
+          )}
         </div>
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <p className="text-sm font-semibold">{t("dash.notifications")}</p>
