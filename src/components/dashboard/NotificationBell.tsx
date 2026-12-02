@@ -8,7 +8,6 @@ import {
   ListChecks,
   ShoppingBag,
 } from "lucide-react";
-
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -44,13 +43,54 @@ const FETCH_LIMIT = 200;
 
 const TYPE_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   payroll: DollarSign,
+  payroll_ready: DollarSign,
   task: ListChecks,
   system: Check,
   approval: Check,
   broadcast: Bell,
   order: ShoppingBag,
+  order_store_new: ShoppingBag,
+  order_pos_new: ShoppingBag,
+  order_payment_confirmed: CheckCheck,
+  order_payment_proof_submitted: ListChecks,
+  order_payment_approved: Check,
+  order_payment_rejected: DollarSign,
+  order_status_changed: ListChecks,
   booking: CalendarCheck,
+  booking_request_new: CalendarCheck,
+  booking_confirmed: CalendarCheck,
+  booking_cancelled: Bell,
   follow_up: CalendarCheck,
+};
+
+/** Pick a subtle badge variant by notification category so the type is scannable. */
+function badgeVariantFor(type: string) {
+  if (type.startsWith("order_")) return "secondary";
+  if (type.startsWith("booking_")) return "outline";
+  if (type.startsWith("payroll_")) return "secondary";
+  return "secondary";
+}
+
+const TYPE_LABEL: Record<string, string> = {
+  payroll: "Payroll",
+  payroll_ready: "Payroll ready",
+  task: "Task",
+  system: "System",
+  approval: "Approval",
+  broadcast: "Broadcast",
+  order: "Order",
+  order_store_new: "New store order",
+  order_pos_new: "New POS order",
+  order_payment_confirmed: "Payment confirmed",
+  order_payment_proof_submitted: "Payment proof submitted",
+  order_payment_approved: "Payment approved",
+  order_payment_rejected: "Payment rejected",
+  order_status_changed: "Order status updated",
+  booking: "Booking",
+  booking_request_new: "New reservation",
+  booking_confirmed: "Appointment confirmed",
+  booking_cancelled: "Appointment cancelled",
+  follow_up: "Follow-up",
 };
 
 function extractList(res: Notification[] | NotificationPage | null | undefined): Notification[] {
@@ -68,10 +108,19 @@ function targetTabFor(notification: Notification): string | null {
   if (data["orderId"] != null) return "orders";
   if (data["bookingId"] != null) return "requests";
   if (data["prescriptionId"] != null) return "prescriptions";
-  if (notification.type === "order") return "orders";
-  if (notification.type === "booking") return "requests";
+  if (notification.type === "order" || notification.type.startsWith("order_"))
+    return "orders";
+  if (
+    notification.type === "booking" ||
+    notification.type.startsWith("booking_")
+  )
+    return "requests";
   if (notification.type === "follow_up") return "prescriptions";
-  if (notification.type === "payroll") return "payroll";
+  if (
+    notification.type === "payroll" ||
+    notification.type.startsWith("payroll_")
+  )
+    return "payroll";
   return null;
 }
 
@@ -253,6 +302,12 @@ export function NotificationBell() {
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
                           <span className="truncate text-sm font-medium">{notification.title}</span>
+                          <Badge
+                            variant={badgeVariantFor(notification.type)}
+                            className="text-[10px] px-1.5 py-0.5 leading-none"
+                          >
+                            {TYPE_LABEL[notification.type] ?? notification.type}
+                          </Badge>
                           {unread && <span className="size-1.5 shrink-0 rounded-full bg-primary" />}
                         </span>
                         <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
