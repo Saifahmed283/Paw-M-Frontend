@@ -26,6 +26,7 @@ import { isAuthed } from "@/lib/auth";
 import { readLangCookie } from "@/lib/lang-cookie";
 import { readThemeCookie } from "@/lib/theme-cookie";
 import { ThemeProvider } from "@/lib/use-theme";
+import { registerServiceWorker } from "@/lib/sw-register";
 import { reportRuntimeError } from "@/lib/runtime-error-reporting";
 
 function NotFoundComponent() {
@@ -280,6 +281,13 @@ function RootComponent() {
   const isAppSurface = isDashboard || isPos;
 
   useEffect(() => {
+    // Register the service worker for PWA offline support and push notifications.
+    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+      registerServiceWorker().catch((err) => {
+        console.warn("Service worker registration failed:", err);
+      });
+    }
+
     // Kick off the clinic-data fetch only after the hydration pass has fully
     // committed. If it started from this effect directly, the (very fast,
     // localhost) response could land while React was still hydrating the

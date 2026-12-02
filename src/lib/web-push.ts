@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { registerServiceWorker } from "@/lib/sw-register";
 
 function decodeVapidKey(value: string): Uint8Array {
   const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
@@ -21,10 +22,26 @@ export async function enableWebPush(): Promise<void> {
   if (permission !== "granted") throw new Error("Notification permission was not granted.");
 
   const response = await api.get<{ publicKey: string }>("/notifications/push/public-key");
-  const registration = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  // The PWA registers /sw.js on load, so reuse that registration instead of
+  // creating a second one.
+  const registration = await registerServiceWorker();
   const subscription = await registration.pushManager.subscribe({
     userVisibleOnly: true,
-    applicationServerKey: decodeVapidKey(response.publicKey),
+    applicationServerKey: decodeVapidKey(response.publicKey) as unknown as BufferSource,
   });
   await api.post("/notifications/push/subscribe", { subscription: subscription.toJSON() });
+}
+
+export async function getPushSubscription(): Promise<PushSubscription | null> {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
+  const registration = await navigator.serviceWorker.ready;
+  return registration.pushManager.getSubscription();
+}
+
+export async function disableWebPush(): Promise<void> {
+  const subscription = await getPushSubscription();
+  if (subscription) {
+    await api.delete(`/notifications/push/subscribe?endpoint=${encodeURIComponent(subscription.endpoint)}`);
+    await subscription.unsubscribe();
+  }
 }
