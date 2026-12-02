@@ -7,7 +7,11 @@ function decodeVapidKey(value: string): Uint8Array {
 }
 
 export async function enableWebPush(): Promise<void> {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+  if (
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window) ||
+    !("Notification" in window)
+  ) {
     throw new Error("This browser does not support web push notifications.");
   }
   if (!window.isSecureContext) {
