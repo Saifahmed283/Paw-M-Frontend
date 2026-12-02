@@ -22,6 +22,7 @@ import { navigateToDashboardTab } from "@/lib/dashboard-navigation";
 import { useI18n } from "@/lib/i18n";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { enableWebPush } from "@/lib/web-push";
 
 interface Notification {
   id: string | number;
@@ -78,6 +79,8 @@ export function NotificationBell() {
   const { t, lang } = useI18n();
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [open, setOpen] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState("");
 
   const fetchNotifications = useCallback(async () => {
     try {
@@ -180,6 +183,35 @@ export function NotificationBell() {
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="w-80 p-0">
+        <div className="border-b border-border px-3 py-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full"
+            disabled={pushBusy}
+            onClick={async () => {
+              setPushBusy(true);
+              setPushMessage("");
+              try {
+                await enableWebPush();
+                setPushMessage("Notifications enabled on this device.");
+              } catch (error) {
+                setPushMessage(
+                  error instanceof Error ? error.message : "Could not enable notifications.",
+                );
+              } finally {
+                setPushBusy(false);
+              }
+            }}
+          >
+            {pushBusy ? "Enabling notifications…" : "Enable device notifications"}
+          </Button>
+          {pushMessage && (
+            <p role="status" className="mt-2 text-xs text-muted-foreground">
+              {pushMessage}
+            </p>
+          )}
+        </div>
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <p className="text-sm font-semibold">{t("dash.notifications")}</p>
           {unreadCount > 0 && (

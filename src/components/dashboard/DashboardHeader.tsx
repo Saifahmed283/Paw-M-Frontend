@@ -146,7 +146,7 @@ export function DashboardHeader({
           </Link>
         </Button>
 
-        <div className="hidden md:block">
+        <div className="block">
           <NotificationBell />
         </div>
         <LanguageToggle className="hidden size-8 sm:grid" />
